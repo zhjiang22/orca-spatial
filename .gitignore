@@ -1,0 +1,65 @@
+# Gradle files
+.gradle/
+build/
+
+# Local configuration file (sdk path, etc)
+local.properties
+
+# Log/OS Files
+*.log
+.DS_Store
+
+# Android Studio generated files and folders
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+output.json
+
+# IntelliJ
+*.iml
+.idea/
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+
+# Keystore files
+*.jks
+*.keystore
+
+# Google Services (e.g. APIs or Firebase)
+google-services.json
+
+# Android Profiling
+*.hprof
+
+# >>> pico-cli managed: do not edit >>>
+/.claude/skills/pico-spatial-app-designer/
+/.claude/skills/porting-android-app/
+/.claude/skills/scene-inspector/
+/.claude/skills/spatial-accessibility/
+/.claude/skills/spatial-app-dev-workflow/
+/.claude/skills/spatial-app-onboarding/
+/.claude/skills/spatial-app-performance-analysis/
+/.claude/skills/spatial-app-performance-workflow/
+/.claude/skills/spatial-bundle-scene-reader/
+/.claude/skills/spatial-design-to-app/
+/.claude/skills/spatial-editor/
+/.claude/skills/spatial-quality-review/
+/.claude/skills/spatial-sdk-guideline/
+/.claude/skills/spatial-sdk-scene-builder/
+/.claude/skills/spatial-sdk-update/
+/.claude/skills/spatialml-debugging/
+/.claude/skills/spatialml/
+/.claude/skills/threejs-to-spatial/
+/PICO-SPATIAL-AGENTIC-TOOLS.AGENTS.md
+/.pico-env.json
+/.pico/
+/.pico-setup-resources.*.tmp/
+# <<< pico-cli managed <<<
+
+# Keep the accessibility contract under version control. The pico-cli block above
+# ignores /.pico/, so re-include just .pico/accessibility/ (keep these lines after it).
+!/.pico/
+/.pico/*
+!/.pico/accessibility/

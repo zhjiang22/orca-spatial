@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Orca runtimes are reached at LAN / Tailscale addresses over http + ws. Those addresses cannot be
+  enumerated in a domain-config, so cleartext is allowed app-wide. Confidentiality and integrity come
+  from Orca's own end-to-end encryption (tweetnacl secretbox over the WebSocket), and pairing pins
+  the host's public key, so the transport layer is not the trust boundary.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -1,0 +1,45 @@
+{
+  "tool_name": "accessibility.runtime-audit",
+  "tool_status": "SUCCESS",
+  "summary": "Runtime A11Y scenario audit found 0 error(s); 3 component(s) remain outside this capture.",
+  "data": {
+    "packageName": "com.example.orcaspatial.p56f38d9d",
+    "passed": true,
+    "scope": {
+      "kind": "scenario",
+      "scenario": "offline-no-agents",
+      "pendingComponentIds": [
+        "attachment:af927f0c0e133aad",
+        "entity:d991480ea365bddf",
+        "attachment:88fb85c004e3712d"
+      ]
+    },
+    "snapshot": {
+      "id": "s_1444781",
+      "revision": 1444781,
+      "nodeCount": 85,
+      "windowCount": 5,
+      "truncated": false,
+      "attempts": 3,
+      "stable": true,
+      "requiredStableCaptures": 3
+    },
+    "coverage": {
+      "totalRequiredComponents": 6,
+      "requiredComponents": 3,
+      "discoveredComponents": 3
+    },
+    "counts": {
+      "error": 0,
+      "warning": 0,
+      "info": 0
+    },
+    "findings": []
+  },
+  "errors": [],
+  "resources": [],
+  "meta": {
+    "format": "json",
+    "truncated": false
+  }
+}

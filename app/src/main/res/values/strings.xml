@@ -1,0 +1,107 @@
+<resources>
+    <string name="app_name">Orca Spatial</string>
+
+    <!-- Connect page -->
+    <string name="connect_title">Orca Spatial</string>
+    <string name="connect_subtitle">The full Orca desktop, around you. Agents become a constellation you can see and hear.</string>
+    <string name="connect_steps_title">Pair with Orca on your computer</string>
+    <string name="connect_step_desktop">In Orca on your computer: Settings → Remote Orca Servers → Share this computer → Another device → Create link.</string>
+    <string name="connect_step_cli">Or run `orca pair` in a terminal on that computer.</string>
+    <string name="connect_step_paste">Paste the Browser link or the Access link (orca://pair?code=…) below. A server address such as 192.168.1.20:6768 also works.</string>
+    <string name="connect_field_placeholder">Browser link, access link or server address</string>
+    <string name="connect_button">Connect</string>
+    <string name="connect_recent_title">Recent servers</string>
+    <string name="connect_recent_open">Open</string>
+    <string name="connect_recent_forget">Forget</string>
+    <string name="connect_preview_title">No computer nearby?</string>
+    <string name="connect_preview_button">Preview with sample agents</string>
+    <string name="connect_error_empty">Paste a link or server address first.</string>
+    <string name="connect_error_too_long">That text is too long to be an Orca link.</string>
+    <string name="connect_error_mobile">This is an Orca Mobile link. On the computer use Settings → Remote Orca Servers → Share this computer → Another device instead.</string>
+    <string name="connect_error_no_endpoint">This link only works through Orca Relay. Create a link for \"Another device\" on the same network or tailnet.</string>
+    <string name="connect_error_malformed">This doesn\'t look like an Orca link or address.</string>
+    <string name="connect_security_note">Orca keeps the pairing end-to-end encrypted. Orca Spatial never stores your pairing link.</string>
+
+    <!-- Workbench -->
+    <string name="workbench_loading">Connecting to Orca…</string>
+    <string name="workbench_failed_title">Can\'t reach Orca</string>
+    <string name="workbench_failed_body">Check that Orca is running on %1$s and that this headset is on the same network or tailnet.</string>
+    <string name="workbench_crashed_title">The Orca view stopped</string>
+    <string name="workbench_crashed_body">The web renderer closed unexpectedly. Your agents keep running on the computer.</string>
+    <string name="workbench_retry">Retry</string>
+    <string name="workbench_change_server">Change server</string>
+
+    <!-- Toolbar -->
+    <string name="toolbar_orbit">Agent Orbit</string>
+    <string name="toolbar_new_window">New window</string>
+    <string name="toolbar_reload">Reload</string>
+    <string name="toolbar_servers">Servers</string>
+    <string name="toolbar_needs_you">%1$d need you</string>
+    <string name="toolbar_link_offline">Not connected</string>
+    <string name="toolbar_link_pairing">Waiting for pairing</string>
+    <string name="toolbar_link_live">%1$d agents live</string>
+    <string name="toolbar_link_degraded">Status unavailable</string>
+
+    <!-- Agent Orbit -->
+    <string name="orbit_title">Agent Orbit</string>
+    <string name="orbit_sample_badge">Sample agents</string>
+    <string name="orbit_live_badge">Live</string>
+    <string name="orbit_empty">No agents yet. Start one in Orca and it will appear here.</string>
+    <string name="orbit_waiting">Pair the Workbench with Orca to see your agents.</string>
+    <string name="orbit_samples_toggle">Show sample agents</string>
+    <string name="orbit_open_in_workbench">Open in Workbench</string>
+    <string name="orbit_close_details">Close</string>
+    <string name="orbit_select">Select</string>
+    <string name="orbit_core_summary">%1$d agents, %2$d need you</string>
+    <string name="orbit_a11y_details">Agent details</string>
+    <string name="orbit_a11y_message">Agent Orbit message</string>
+    <string name="orbit_a11y_core_label">Orca core label</string>
+    <string name="orbit_a11y_orb_label">Agent label</string>
+    <string name="orbit_core_label">Orca</string>
+    <string name="orbit_legend_needs_you">Needs you</string>
+    <string name="orbit_legend_working">Working</string>
+    <string name="orbit_legend_done">Done</string>
+    <string name="orbit_legend_failed">Failed</string>
+    <string name="orbit_legend_quiet">Idle</string>
+    <string name="orbit_cue_needs_you">%1$s needs you</string>
+    <string name="orbit_cue_failed">%1$s failed</string>
+    <string name="orbit_cue_finished">%1$s finished</string>
+    <string name="orbit_status_workspace">%1$s · %2$s</string>
+
+    <!-- Agent status labels (mirror Orca's desktop list wording) -->
+    <string name="status_waiting">Waiting for you</string>
+    <string name="status_blocked">Blocked</string>
+    <string name="status_permission">Needs permission</string>
+    <string name="status_failed">Failed</string>
+    <string name="status_unconfirmed">Couldn\'t confirm</string>
+    <string name="status_working">Working</string>
+    <string name="status_monitoring">Monitoring</string>
+    <string name="status_interrupted">Stopped</string>
+    <string name="status_unverifiable">Status unknown</string>
+    <string name="status_done">Done</string>
+    <string name="status_idle">Idle</string>
+
+    <!-- Attention ladder, Needs-you rail, direct manipulation, link confirmation -->
+    <string name="orbit_drop_open">Let go to open in the Workbench</string>
+    <string name="orbit_drop_snooze">Let go to be reminded in 10 min</string>
+    <string name="orbit_core_line">%1$d need you · %2$d working</string>
+    <string name="orbit_snooze">Remind me in 10 min</string>
+    <string name="orbit_snoozed_until">Reminds you in %1$d min</string>
+    <string name="orbit_status_waited">%1$s · %2$s</string>
+    <string name="waited_just_now">just now</string>
+    <string name="waited_seconds">%1$d s</string>
+    <string name="waited_minutes">%1$d min</string>
+    <string name="waited_hours">%1$d h</string>
+    <string name="rail_title">Waiting on you</string>
+    <string name="rail_more">+%1$d more</string>
+    <string name="rail_snoozed">%1$d snoozed</string>
+    <string name="nudge_message">%1$s is waiting on you</string>
+    <string name="nudge_description">Waiting %1$s</string>
+    <string name="nudge_action">View</string>
+    <string name="toolbar_alerts">Sound and pop-up reminders</string>
+    <string name="toolbar_quiet">Quiet</string>
+    <string name="link_confirm_title">Open another Orca?</string>
+    <string name="link_confirm_body">A link from another app wants to switch this Workbench to:\n%1$s\nContinue only if you trust this address.</string>
+    <string name="link_confirm_open">Open</string>
+    <string name="link_confirm_cancel">Cancel</string>
+</resources>

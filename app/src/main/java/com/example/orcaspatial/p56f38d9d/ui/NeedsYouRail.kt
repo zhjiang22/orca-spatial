@@ -1,0 +1,121 @@
+package com.example.orcaspatial.p56f38d9d.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.orcaspatial.p56f38d9d.R
+import com.example.orcaspatial.p56f38d9d.core.AttentionItem
+import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
+import com.pico.spatial.ui.design.NumberBadge
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.geometry.DpOffset3D
+import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
+import com.pico.spatial.ui.foundation.geometry.Rotation3D
+import com.pico.spatial.ui.foundation.geometry.RotationAxis3D
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.layout.offset
+import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.foundation.window.Augment
+import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
+import com.pico.spatial.ui.platform.Material
+
+private const val MAX_ROWS = 4
+
+/**
+ * "Waiting on you": a rail that floats just off the Workbench's left edge, beside Orca's own
+ * worktree list, turned slightly toward the user. It lists the agents that still ask for the user,
+ * longest waiting first and nearest to the user; choosing one opens it in this Workbench.
+ * Nothing shows while no agent is asking.
+ */
+@Composable
+fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) -> Unit) {
+    val asking = items.filter { !it.snoozed }
+    if (asking.isEmpty()) return
+    val snoozed = items.size - asking.size
+    Augment(
+        anchor = NormalizedPoint3D.LeftFront,
+        alignment = AugmentContentAlignment.CenterRight,
+        offset = DpOffset3D(x = (-24).dp, y = 0.dp, z = 24.dp),
+        // Angled toward the middle of the Workbench, like a wing mirror.
+        rotation3D = Rotation3D(degree = 16f, axis = RotationAxis3D.Y),
+    ) {
+        Column(
+            modifier = Modifier
+                .width(320.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .backgroundMaterial(enable = true, style = Material.Regular)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.rail_title), style = PicoTheme.typography.titleSmall)
+                NumberBadge(number = asking.size)
+            }
+            asking.take(MAX_ROWS).forEachIndexed { index, item ->
+                // Depth encodes urgency: the longest-waiting agent floats closest to the user.
+                RailRow(item, now, liftDp = (MAX_ROWS - index) * 4, onClick = { onOpen(item) })
+            }
+            if (asking.size > MAX_ROWS) {
+                Text(
+                    stringResource(R.string.rail_more, asking.size - MAX_ROWS),
+                    style = PicoTheme.typography.labelSmall,
+                    color = PicoTheme.colorScheme.labelSecondary,
+                )
+            }
+            if (snoozed > 0) {
+                Text(
+                    stringResource(R.string.rail_snoozed, snoozed),
+                    style = PicoTheme.typography.labelSmall,
+                    color = PicoTheme.colorScheme.labelSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RailRow(item: AttentionItem, now: Long, liftDp: Int, onClick: () -> Unit) {
+    val color = OrbVisuals.styleOf(item.status).color
+    val detail = stringResource(R.string.orbit_status_waited, statusLabel(item.status), waitedText(item.since, now))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset(z = liftDp.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .spatialHoverEffect()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(Color(color.r, color.g, color.b)))
+        Column(Modifier.weight(1f)) {
+            Text(item.title, style = PicoTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                detail,
+                style = PicoTheme.typography.labelSmall,
+                color = if (item.escalated) PicoTheme.colorScheme.alert else PicoTheme.colorScheme.labelSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}

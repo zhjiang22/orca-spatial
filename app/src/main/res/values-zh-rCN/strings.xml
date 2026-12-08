@@ -1,0 +1,107 @@
+<resources>
+    <string name="app_name">Orca Spatial</string>
+
+    <!-- Connect page -->
+    <string name="connect_title">Orca Spatial</string>
+    <string name="connect_subtitle">把完整的 Orca 桌面带到身边。所有智能体化作一片可以看见、听见的星图。</string>
+    <string name="connect_steps_title">与电脑上的 Orca 配对</string>
+    <string name="connect_step_desktop">在电脑的 Orca 中：设置 → Remote Orca Servers → Share this computer → Another device → Create link。</string>
+    <string name="connect_step_cli">也可以在那台电脑的终端里运行 `orca pair`。</string>
+    <string name="connect_step_paste">把浏览器链接（Browser link）或访问链接（orca://pair?code=…）粘贴到下面。也可以直接输入服务器地址，例如 192.168.1.20:6768。</string>
+    <string name="connect_field_placeholder">浏览器链接、访问链接或服务器地址</string>
+    <string name="connect_button">连接</string>
+    <string name="connect_recent_title">最近的服务器</string>
+    <string name="connect_recent_open">打开</string>
+    <string name="connect_recent_forget">移除</string>
+    <string name="connect_preview_title">身边没有电脑？</string>
+    <string name="connect_preview_button">用示例智能体预览</string>
+    <string name="connect_error_empty">请先粘贴链接或服务器地址。</string>
+    <string name="connect_error_too_long">内容太长，不像是 Orca 链接。</string>
+    <string name="connect_error_mobile">这是 Orca 手机端的配对链接。请在电脑上改用：设置 → Remote Orca Servers → Share this computer → Another device。</string>
+    <string name="connect_error_no_endpoint">这个链接只能通过 Orca Relay 使用。请为同一网络或 tailnet 中的 “Another device” 创建链接。</string>
+    <string name="connect_error_malformed">这看起来不是 Orca 链接或地址。</string>
+    <string name="connect_security_note">配对由 Orca 端到端加密，Orca Spatial 不会保存你的配对链接。</string>
+
+    <!-- Workbench -->
+    <string name="workbench_loading">正在连接 Orca…</string>
+    <string name="workbench_failed_title">无法连接 Orca</string>
+    <string name="workbench_failed_body">请确认 %1$s 上的 Orca 正在运行，并且头显与它在同一网络或 tailnet 中。</string>
+    <string name="workbench_crashed_title">Orca 视图已停止</string>
+    <string name="workbench_crashed_body">网页渲染进程意外退出。电脑上的智能体仍在继续运行。</string>
+    <string name="workbench_retry">重试</string>
+    <string name="workbench_change_server">更换服务器</string>
+
+    <!-- Toolbar -->
+    <string name="toolbar_orbit">智能体星图</string>
+    <string name="toolbar_new_window">新窗口</string>
+    <string name="toolbar_reload">刷新</string>
+    <string name="toolbar_servers">服务器</string>
+    <string name="toolbar_needs_you">%1$d 个等你处理</string>
+    <string name="toolbar_link_offline">未连接</string>
+    <string name="toolbar_link_pairing">等待配对</string>
+    <string name="toolbar_link_live">%1$d 个智能体在线</string>
+    <string name="toolbar_link_degraded">状态暂不可用</string>
+
+    <!-- Agent Orbit -->
+    <string name="orbit_title">智能体星图</string>
+    <string name="orbit_sample_badge">示例数据</string>
+    <string name="orbit_live_badge">实时</string>
+    <string name="orbit_empty">还没有智能体。在 Orca 里启动一个，它就会出现在这里。</string>
+    <string name="orbit_waiting">先让工作台与 Orca 完成配对，才能看到你的智能体。</string>
+    <string name="orbit_samples_toggle">显示示例智能体</string>
+    <string name="orbit_open_in_workbench">在工作台中打开</string>
+    <string name="orbit_close_details">关闭</string>
+    <string name="orbit_select">选中</string>
+    <string name="orbit_core_summary">%1$d 个智能体，%2$d 个等你处理</string>
+    <string name="orbit_a11y_details">智能体详情</string>
+    <string name="orbit_a11y_message">智能体星图提示</string>
+    <string name="orbit_a11y_core_label">Orca 核心标签</string>
+    <string name="orbit_a11y_orb_label">智能体标签</string>
+    <string name="orbit_core_label">Orca</string>
+    <string name="orbit_legend_needs_you">等你处理</string>
+    <string name="orbit_legend_working">进行中</string>
+    <string name="orbit_legend_done">已完成</string>
+    <string name="orbit_legend_failed">失败</string>
+    <string name="orbit_legend_quiet">空闲</string>
+    <string name="orbit_cue_needs_you">%1$s 需要你</string>
+    <string name="orbit_cue_failed">%1$s 失败了</string>
+    <string name="orbit_cue_finished">%1$s 已完成</string>
+    <string name="orbit_status_workspace">%1$s · %2$s</string>
+
+    <!-- Agent status labels -->
+    <string name="status_waiting">等你回复</string>
+    <string name="status_blocked">已阻塞</string>
+    <string name="status_permission">需要授权</string>
+    <string name="status_failed">失败</string>
+    <string name="status_unconfirmed">无法确认</string>
+    <string name="status_working">进行中</string>
+    <string name="status_monitoring">监控中</string>
+    <string name="status_interrupted">已停止</string>
+    <string name="status_unverifiable">状态未知</string>
+    <string name="status_done">已完成</string>
+    <string name="status_idle">空闲</string>
+
+    <!-- 提醒升级、等你浮条、直接操作、链接确认 -->
+    <string name="orbit_drop_open">松手：在工作台中打开</string>
+    <string name="orbit_drop_snooze">松手：10 分钟后再提醒</string>
+    <string name="orbit_core_line">%1$d 个等你 · %2$d 个进行中</string>
+    <string name="orbit_snooze">10 分钟后提醒</string>
+    <string name="orbit_snoozed_until">%1$d 分钟后再提醒</string>
+    <string name="orbit_status_waited">%1$s · %2$s</string>
+    <string name="waited_just_now">刚刚</string>
+    <string name="waited_seconds">%1$d 秒</string>
+    <string name="waited_minutes">%1$d 分钟</string>
+    <string name="waited_hours">%1$d 小时</string>
+    <string name="rail_title">等你处理</string>
+    <string name="rail_more">还有 %1$d 个</string>
+    <string name="rail_snoozed">%1$d 个稍后提醒</string>
+    <string name="nudge_message">%1$s 在等你</string>
+    <string name="nudge_description">已等 %1$s</string>
+    <string name="nudge_action">查看</string>
+    <string name="toolbar_alerts">提醒声音和弹窗</string>
+    <string name="toolbar_quiet">免打扰</string>
+    <string name="link_confirm_title">打开另一台 Orca？</string>
+    <string name="link_confirm_body">其他应用发来的链接要把工作台切换到：\n%1$s\n只有在你信任这个地址时才继续。</string>
+    <string name="link_confirm_open">打开</string>
+    <string name="link_confirm_cancel">取消</string>
+</resources>

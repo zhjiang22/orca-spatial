@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "application": {
+    "package": "com.example.orcaspatial.p56f38d9d",
+    "form": "Spatial",
+    "build": {
+      "type": "debug",
+      "note": "Debug APK from assembleDebug of the current working tree. Release was not built: the only available target is the PICO emulator, which cannot yield valid FPS evidence for either build."
+    },
+    "evidence": [
+      {
+        "source": "--package",
+        "package": "com.example.orcaspatial.p56f38d9d"
+      },
+      {
+        "source": "--form",
+        "form": "Spatial"
+      }
+    ]
+  },
+  "scenario": {
+    "description": "Workbench (Orca Web) paired to the local test server with the Agent Orbit volume open and sample agents orbiting, pulsing and re-laying out",
+    "timingBasis": "30 s covers a third of the 90 s sample-agent script, including status changes, orb re-layouts and halo pulses",
+    "plannedSeconds": 30,
+    "timeoutSeconds": null
+  },
+  "device": {
+    "id": "emulator-5554",
+    "type": "unknown",
+    "evidence": null
+  },
+  "cli": "pico-cli",
+  "port": null,
+  "state": "not-started",
+  "collection": "NOT_RUN",
+  "limitations": [
+    "Debug build measured; debugging overhead may affect FPS and does not establish Release performance",
+    "Build note: Debug APK from assembleDebug of the current working tree. Release was not built: the only available target is the PICO emulator, which cannot yield valid FPS evidence for either build.",
+    "APK declaration unresolved: no installed apkanalyzer or aapt2"
+  ],
+  "artifacts": {
+    "session": "docs/evidence/perf-check-emulator/session.json",
+    "summary": "docs/evidence/perf-check-emulator/summary.md",
+    "report": "docs/evidence/perf-check-emulator/live.json"
+  },
+  "result": {
+    "status": "SKIPPED",
+    "metrics": {},
+    "coverage": {
+      "complete": false,
+      "notes": [
+        "Not sampled"
+      ]
+    }
+  }
+}

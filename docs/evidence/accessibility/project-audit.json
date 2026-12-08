@@ -1,0 +1,38 @@
+{
+  "tool_name": "accessibility.project-audit",
+  "tool_status": "SUCCESS",
+  "summary": "Project A11Y audit found 0 error(s), 0 warning(s), and 0 info finding(s).",
+  "data": {
+    "projectRoot": ".",
+    "passed": true,
+    "requiresRuntimeAudit": true,
+    "inventory": {
+      "candidateCount": 6,
+      "attachments": 4,
+      "entities": 2,
+      "unresolvedCount": 2,
+      "unresolvedLabels": 5,
+      "unsupportedFileCount": 0
+    },
+    "coverage": {
+      "candidates": 6,
+      "contracted": 4,
+      "completedByContract": 2,
+      "excluded": 0,
+      "required": 6,
+      "unresolved": 2
+    },
+    "counts": {
+      "error": 0,
+      "warning": 0,
+      "info": 0
+    },
+    "findings": []
+  },
+  "errors": [],
+  "resources": [],
+  "meta": {
+    "format": "json",
+    "truncated": false
+  }
+}
