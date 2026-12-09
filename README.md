@@ -35,3 +35,7 @@ Release 构建开启了 R8，产物未签名。推送到 `main` 和每个 pull r
 ## 状态
 
 已在 PICO OS 6.3 模拟器上验证（单元测试、桥脚本测试、端到端测试、无障碍审计，Debug 和 Release 构建）。帧率、空间音频、手势手感和手柄震动还需要真机验证。包名仍是临时的 `com.example.orcaspatial.p56f38d9d`。
+
+## 许可
+
+[MIT](LICENSE)，与 Orca 相同。
