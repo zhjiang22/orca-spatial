@@ -51,6 +51,16 @@ data class AgentSummary(
      * host's clock); 0 when unknown. Drives the "waiting for 3 min" clocks.
      */
     val stateSince: Long = 0L,
+    /**
+     * The user muted notifications for this agent's worktree in Orca. The headset keeps every
+     * visual cue for it but plays no sound and shows no pop-up reminder.
+     */
+    val muted: Boolean = false,
+    /**
+     * Finished with no live turn, so Orca's "Clear" can take it off the Agents list (Orca's own
+     * verdict when the host sends one, else derived from the status).
+     */
+    val clearable: Boolean = false,
 )
 
 /** Where the snapshot came from; the UI must never present demo data as live data. */
@@ -61,6 +71,8 @@ data class AgentSnapshot(
     val source: SnapshotSource,
     /** Milliseconds since epoch when the source published this snapshot. */
     val publishedAt: Long,
+    /** Worktrees the host has but did not send (it holds more than the headset asks for). */
+    val unloadedWorktrees: Int = 0,
 ) {
     val needsYouCount: Int get() = agents.count { it.status.needsYou }
 

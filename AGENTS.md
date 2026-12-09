@@ -13,13 +13,13 @@ Orca 的 PICO 空间版：
 | --- | --- |
 | `Main.kt` | 三个窗口容器：工作台、额外工作台、智能体星图 |
 | `ui/WorkbenchWindow.kt`、`ui/WorkbenchToolbar.kt`、`ui/ConnectPage.kt` | 工作台、工具栏 ornament（星图开关）、连接页 |
-| `ui/AgentOrbitWindow.kt`、`orbit/OrbitScene.kt` | 星图窗口和 ECS 场景（实体、动画系统、拖拽、涟漪、附件面板、空间音频、无障碍） |
+| `ui/AgentOrbitWindow.kt`、`orbit/OrbitScene.kt` | 星图窗口和 ECS 场景（实体、动画系统、拖拽、涟漪、卫星和连线、淡出、朝向用户所在一侧、附件面板、空间音频、无障碍、手柄震动、随窗口缩放） |
 | `ui/NeedsYouRail.kt` | 工作台左缘的"等你处理"浮条（`Augment`） |
 | `web/WorkbenchWebView.kt`、`assets/orca-bridge.js` | WebView 安全配置，以及只对配对 origin 开放的状态桥 |
 | `data/AgentHub.kt`、`data/LaunchLinks.kt`、`data/ServerStore.kt` | 进程内状态中心（数据源归属、注意力阶梯、工作台在场信息）、深链、最近服务器 |
 | `platform/LinkActivity.kt` | 无界面的深链跳板：把 `orcaspatial://` 链接交给已打开的工作台 |
 | `core/AttentionPolicy.kt` | 注意力阶梯：何时闪烁、响、弹通知条，何时因看过、已处理、稍后提醒或免打扰而停止 |
-| `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、布局、视觉、提示规则、注意力阶梯），均有单元测试 |
+| `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、星图规划 `OrbitLayout.layout`、视觉、提示规则、注意力阶梯），均有单元测试 |
 | `.pico/accessibility/contract.json` | 无障碍 contract。注意：`.pico/` 被 pico-cli 管理的 `.gitignore` 区块忽略了 |
 
 ## 规则
@@ -31,7 +31,10 @@ Orca 的 PICO 空间版：
 - **无障碍**：新增的 3D 元素必须设置 `AccessibilityComponent` 和 `setAccessibilityActions`，`semanticId` 只能是字面量或文件内的 `const`，动作要与手势调用同一个业务函数。
 - 动态无障碍组件（星球、星球标签）在 contract 里**按源码位置锚定**。如果改动了 `OrbitScene.publishOrbSemantics` 或 `AgentOrbitWindow.syncScene` 中标签调用点**之前**的行，需要重新锚定（见下文"验证"一节）。
 - **提醒规则只放在 `core/AttentionPolicy`**：什么时候闪烁、响、弹通知条，什么时候停，都由它决定（时钟由调用方注入，规则有单元测试）。界面和 `AgentHub` 只执行它给出的动作，不要在界面里另加计时或判断。
-- **日志**：注意力和拖拽相关的日志只记动作类型、数量和距离，不记标题、pane key 或 worktree id。
+- **日志**：注意力、拖拽和写回相关的日志只记动作类型、数量、距离和结果，不记标题、pane key 或 worktree id。
+- **写回 Orca**：清除（`agentActivity.clear`）和已读（`agentActivity.setRead`）会改用户的 Orca，只能由明确的用户操作触发（手势、按钮、无障碍动作）。它们经 `AgentHub.commands` 交给数据源所在工作台的 Orca Web 执行；命令只带 pane key，桥回报结果时不带 key。清除后的乐观隐藏只影响显示：`AgentHub.publish` 用完整快照判断新消息，隐藏到期会主动刷新。
+- **移除星球**：`retireOrb` 先立即去掉无障碍组件、碰撞和点击目标，再淡出。淡出靠每帧系统推进，淡完要等下一次同步或窗口的 15 秒时钟才销毁；星图不在视野里、或实时数据长时间不变时，淡出中的实体可能留一阵，所以不能让它继续出现在无障碍树里或接住捏合。
+- **视角**：SDK 6.3.4 只有注册了 `VolumeViewPointListener` 才会更新 `viewpoint` 状态，`AgentOrbitWindow` 里的空监听器不能删。系统的 `Left` 指用户站在体积自己的左侧（场景 +x），对应偏航 +90°。
 - **深链**：PICO 的空间 Activity 不能设置 `launchMode`。`orcaspatial://` 链接由无界面的 `platform/LinkActivity` 接收，再交给已打开的工作台弹窗确认；不要把 VIEW intent-filter 加回 `LaunchActivity`，否则一个链接会多开一个工作台。
 
 ## 构建与运行
@@ -69,31 +72,33 @@ pico-cli app launch com.example.orcaspatial.p56f38d9d --device emulator-5554
 
    之后 Orca Web 自己还会显示一次连接确认，点其中的连接按钮。
 
-3. 准备测试数据：用 `orca repo add` / `orca worktree create --setup skip` 建测试仓库和 worktree。然后模拟智能体状态（token 从 endpoint 文件读取，不会打印出来）：
+3. 准备测试数据：用 `orca repo add` / `orca worktree create --setup skip` 建测试仓库和 worktree，再用 `orca terminal create --worktree <selector> --json` 在每个 worktree 里建一个终端，取返回的 `paneKey` 和 `tabId`（随便编的 pane key 不会出现在列表里）。然后模拟智能体状态（token 从 endpoint 文件读取，不会打印出来）：
 
    ```bash
    tools/simulate_agent_hooks.sh /tmp/orca-pico-e2e/userdata/agent-hooks/endpoint.env \
      <pane-key> <tab-id> <worktree-id> prompt|permission|stop
    ```
 
+   需要直接读写主机状态时（例如核对已读 / 清除标记，或用 `ui.setWorkspaceNotificationMuted` 静音一个 worktree），可以在 Debug 构建里用 WebView 远程调试：`pico-cli adb forward tcp:9333 localabstract:webview_devtools_remote_<应用 pid> --device emulator-5554`，在 Orca Web 页面里执行 `window.api.runtime.call({method, params})`。只返回需要的字段，不要打印页面 URL 或存储内容。
+
 4. 收尾：
    - 停止 `orca serve`。
    - 用 `orca worktree rm --worktree id:<…> --force` 删除测试 worktree。它们会建在真实的 `~/orca/workspaces/<repo>/` 下面，必须删掉。如果测试运行时已经没了（例如机器重启清空了 `/tmp`，worktree 的 git 元数据也随之丢失），先确认 `~/orca/workspaces/<repo>/` 里只有测试文件，再直接删除这个目录。
-   - 删除 `/tmp/orca-pico-e2e`。
+   - 删除 `/tmp/orca-pico-e2e`，并移除 `adb forward`（`pico-cli adb forward --remove tcp:9333 --device emulator-5554`）。
    - 停止模拟器（`pico-cli emulator stop --adb-device emulator-5554`）。
 
 ## 验证
 
 ```bash
-./gradlew testDebugUnitTest                                   # 56 个单元测试
-tools/orbit_lifecycle_check.sh emulator-5554                  # 星图生命周期回归（应用已启动、工作台工具栏可见）
+./gradlew testDebugUnitTest                                   # 70 个单元测试
+tools/orbit_lifecycle_check.sh emulator-5554                  # 星图生命周期回归（应用已启动、工作台工具栏可见、示例数据关着）
 python3 -I .claude/skills/spatial-sdk-guideline/scripts/check_experimental_api_opt_in.py --target .
 
 pico-cli accessibility project-audit --project . --format json
 # 运行时审计 1：开启示例数据，并选中 "Update API docs" 星球（semanticId orbit.agent.demo_docs-sweep）
 pico-cli accessibility runtime-audit --project . --device emulator-5554 --package com.example.orcaspatial.p56f38d9d \
   --scenario sample-agents-selected \
-  --components "entity:0e083665430e56eb,attachment:04317a87e56b0c2b,attachment:af927f0c0e133aad,entity:d991480ea365bddf,attachment:88fb85c004e3712d"
+  --components "entity:0e083665430e56eb,attachment:04317a87e56b0c2b,attachment:af927f0c0e133aad,entity:204b1cd63cec75c4,attachment:1e7d175c9885ece4"
 # 运行时审计 2：没有智能体（实时数据为空，或尚未连接），此时星图显示空状态提示
 pico-cli accessibility runtime-audit --project . --device emulator-5554 --package com.example.orcaspatial.p56f38d9d \
   --scenario no-agents \
@@ -112,7 +117,9 @@ pico-cli accessibility runtime-audit --project . --device emulator-5554 --packag
 - `pico-cli emulator input drag/tap --source eye_hand` 的捏合会落在**上一次注视停留的实体**上，而不是这次起点下的实体。先在目标上做一次极短拖动（相当于点一下，会切换选中），再从同一点开始真正的拖动。
 - 拖动距离和屏幕距离不是 1:1，取决于相机到目标的距离。先做一次试拖，从日志里的 `raw drag (m)` 算出比例，再定路径。
 - 示例数据 90 秒一循环："Fix checkout rounding bug" 在第 15–70 秒等你，"Refactor session auth" 在第 60–80 秒需要授权，两个同时等你只有第 60–70 秒。无障碍树的状态可能比画面晚十几秒，用 logcat 里的 `Attention: flash` 判断状态切换更准。
-- 日志标签：`OrcaAgentHub`（注意力动作）、`OrcaOrbit`（拿起、松手、视点）、`OrcaOrbitScene`（松手时离核心的距离和速度）。
+- 窗口位置取决于应用启动时相机的位姿：先 `pico-cli camera reset` 再启动。星图的正面视角是原地右转 55°、俯 4.4°，再前进 2.2 m；在此基础上右移 0.9 m、前进 0.9 m、左转 90°，系统会切到"左侧"视角（日志 `Viewed from Left`）。关闭再打开星图后，系统可能把它放到视野外。
+- 截图前先确认星图在视野里（日志里最近一次是 `Agent Orbit in view: true`）。被工作台挡住时，换个视角或用上面的正面视角。
+- 日志标签：`OrcaAgentHub`（注意力动作、写回命令和结果）、`OrcaOrbit`（拿起、松手、视点、窗口尺寸）、`OrcaOrbitScene`（松手时离核心的距离和速度）。
 
 **性能**：`pico-app-performance-check` 只能在真机上采样，模拟器会直接得到 SKIPPED。真机验证请使用 Release 构建。
 
@@ -120,8 +127,8 @@ pico-cli accessibility runtime-audit --project . --device emulator-5554 --packag
 
 见设计文档第 9 节：
 
-- 真机验证（FPS、空间音频、手势手感和拖动阈值、提醒节奏、可读性）
-- review 中留到下一轮的项：注意力弧转向用户、缩放自适应、淡出动画和失败星球的形状编码、固定距离衰减和 worktree 静音、父子卫星、清除和已读回写、规模问题（原文见 `docs/review-2026-12-08-mr-interactions.md`）
+- 真机验证（FPS、空间音频、手势手感和拖动阈值、提醒节奏、可读性；以及视角转向、拖角缩放、手柄震动）
+- 在配对过手机的桌面端 Orca 上，端到端验证已读、清除和"可清除"判定（目前只在无窗口的 `orca serve` 上验证过）
 - 专注模式（Full Space）
 - 空间锚点，以及在星球上直接批准授权
 - 正式包名、签名和启动器图标

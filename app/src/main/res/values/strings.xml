@@ -104,4 +104,9 @@
     <string name="link_confirm_body">A link from another app wants to switch this Workbench to:\n%1$s\nContinue only if you trust this address.</string>
     <string name="link_confirm_open">Open</string>
     <string name="link_confirm_cancel">Cancel</string>
+    <string name="orbit_drop_clear">Release: clear from list</string>
+    <string name="orbit_clear">Clear from list</string>
+    <string name="orbit_hidden">%1$s · %2$d more not shown</string>
+    <string name="orbit_unloaded">%1$d workspaces not loaded</string>
+    <string name="orbit_child_of">%1$s · works for %2$s</string>
 </resources>

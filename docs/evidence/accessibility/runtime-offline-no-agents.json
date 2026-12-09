@@ -7,17 +7,17 @@
     "passed": true,
     "scope": {
       "kind": "scenario",
-      "scenario": "offline-no-agents",
+      "scenario": "no-agents",
       "pendingComponentIds": [
         "attachment:af927f0c0e133aad",
-        "entity:d991480ea365bddf",
-        "attachment:88fb85c004e3712d"
+        "entity:204b1cd63cec75c4",
+        "attachment:1e7d175c9885ece4"
       ]
     },
     "snapshot": {
-      "id": "s_1444781",
-      "revision": 1444781,
-      "nodeCount": 85,
+      "id": "s_9647139",
+      "revision": 9647139,
+      "nodeCount": 98,
       "windowCount": 5,
       "truncated": false,
       "attempts": 3,

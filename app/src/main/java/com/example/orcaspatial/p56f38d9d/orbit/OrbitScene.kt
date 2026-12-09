@@ -1,8 +1,10 @@
 package com.example.orcaspatial.p56f38d9d.orbit
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import com.example.orcaspatial.p56f38d9d.core.AgentSnapshot
+import com.example.orcaspatial.p56f38d9d.core.AgentStatus
 import com.example.orcaspatial.p56f38d9d.core.AgentSummary
 import com.example.orcaspatial.p56f38d9d.core.AttentionCue
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
@@ -11,9 +13,11 @@ import com.example.orcaspatial.p56f38d9d.core.CoreGlow
 import com.example.orcaspatial.p56f38d9d.core.OrbColor
 import com.example.orcaspatial.p56f38d9d.core.OrbMood
 import com.example.orcaspatial.p56f38d9d.core.OrbSlot
+import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
 import com.example.orcaspatial.p56f38d9d.core.OrbStyle
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
 import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
+import com.example.orcaspatial.p56f38d9d.core.RingGuide
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AccessibilityComponent
@@ -27,10 +31,12 @@ import com.pico.spatial.core.ecs.LoadType
 import com.pico.spatial.core.ecs.LookAtComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.ObjectAudioComponent
+import com.pico.spatial.core.ecs.OpacityControllerComponent
 import com.pico.spatial.core.ecs.SceneUpdateContext
 import com.pico.spatial.core.ecs.System
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.audio.AudioPlayerController
+import com.pico.spatial.core.ecs.audio.DistanceAttenuationMode
 import com.pico.spatial.core.ecs.resource.AudioResource
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
@@ -47,6 +53,7 @@ import com.pico.spatial.ui.platform.ViewPoint
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -72,6 +79,16 @@ class OrbComponent : Component() {
     @Volatile var rippleColor: OrbColor = OrbVisuals.styleOf(OrbMood.NEEDS_YOU).color
     @Volatile var ripple: Entity? = null
     @Volatile var rippleMaterial: UnlitMaterial? = null
+    /** The floating label; hidden while an orbiting orb would put it over the Orca core. */
+    @Volatile var label: Entity? = null
+    /** The scene root the core sits at the origin of (labels are judged in its frame). */
+    @Volatile var frameRef: Entity? = null
+    /** Which side of the volume the user looks from. */
+    @Volatile var view: ViewPoint = ViewPoint.Front
+    /** Scene time its agent left and the orb began to fade out, or -1. */
+    @Volatile var fadeStart: Double = -1.0
+    /** Fully faded; the scene may destroy it. */
+    @Volatile var faded: Boolean = false
 
     override fun clone(): Component = OrbComponent().also {
         it.agentId = agentId
@@ -88,6 +105,38 @@ class OrbComponent : Component() {
         it.rippleColor = rippleColor
         it.ripple = ripple
         it.rippleMaterial = rippleMaterial
+        it.label = label
+        it.frameRef = frameRef
+        it.view = view
+        it.fadeStart = fadeStart
+        it.faded = faded
+    }
+}
+
+/** The attention frame (arc, details, hints) turns to the side of the volume the user looks from. */
+class FacingComponent : Component() {
+    @Volatile var targetYaw: Float = 0f
+    @Volatile var shownYaw: Float = 0f
+
+    override fun clone(): Component = FacingComponent().also {
+        it.targetYaw = targetYaw
+        it.shownYaw = shownYaw
+    }
+}
+
+/** A dotted tether from a waiting worker on the arc back to its coordinator's orb. */
+class TetherComponent : Component() {
+    @Volatile var from: Entity? = null
+    @Volatile var to: Entity? = null
+    /** Frame the dots are positioned in (the scene root). */
+    @Volatile var frame: Entity? = null
+    @Volatile var dots: List<Entity> = emptyList()
+
+    override fun clone(): Component = TetherComponent().also {
+        it.from = from
+        it.to = to
+        it.frame = frame
+        it.dots = dots
     }
 }
 
@@ -159,12 +208,27 @@ class OrbitSystem : System() {
         scene.queryEntity(EntityQueryCondition.hasComponent(OrbComponent::class.java)).forEach { updateOrb(it, t, follow) }
         scene.queryEntity(EntityQueryCondition.hasComponent(CoreComponent::class.java)).forEach { updateCore(it, t, follow) }
         scene.queryEntity(EntityQueryCondition.hasComponent(SpinComponent::class.java)).forEach { updateSpin(it, dt) }
+        scene.queryEntity(EntityQueryCondition.hasComponent(FacingComponent::class.java)).forEach { updateFacing(it, follow) }
+        scene.queryEntity(EntityQueryCondition.hasComponent(TetherComponent::class.java)).forEach { updateTether(it) }
     }
 
     private fun updateOrb(entity: Entity, t: Double, follow: Float) {
         val orb = entity.components[OrbComponent::class.java] ?: return
+        if (orb.fadeStart >= 0) {
+            // Its agent left: fade out (label included) while shrinking a little; the scene
+            // destroys it once it is invisible.
+            val left = (1.0 - (t - orb.fadeStart) / FADE_SECONDS).coerceIn(0.0, 1.0).toFloat()
+            entity.components[OpacityControllerComponent::class.java]?.opacity = left
+            entity.transform().setScaleVector(Vector3(0.7f + 0.3f * left))
+            if (left <= 0f) orb.faded = true
+            return
+        }
         val slot = orb.slot ?: return
         val style = orb.style
+        orb.label?.let { label ->
+            val hide = !slot.parked && labelCoversCore(entity, orb)
+            if (label.selfEnabled == hide) label.enabled = !hide
+        }
         if (orb.selected && orb.frozenAngleTime < 0) orb.frozenAngleTime = t
         if (!orb.selected) orb.frozenAngleTime = -1.0
         if (!orb.dragging) {
@@ -187,6 +251,62 @@ class OrbitSystem : System() {
             halo.setScaleVector(Vector3(pulse * flash * held))
         }
         animateRipple(orb, t)
+    }
+
+    /**
+     * Whether an orbiting orb's label would sit over the Orca core as the user sees it (a failed
+     * orb passing in front of the core, say). Such labels hide until the orb moves on.
+     */
+    private fun labelCoversCore(entity: Entity, orb: OrbComponent): Boolean {
+        val frame = orb.frameRef ?: return false
+        val p = positionIn(entity, frame) ?: return false
+        val across = when (orb.view) {
+            ViewPoint.Right, ViewPoint.Left -> p.z
+            else -> p.x
+        }
+        val labelHeight = p.y + OrbVisuals.BASE_RADIUS_METERS * 2.6f
+        return abs(across) < LABEL_CORE_HALF_WIDTH && abs(labelHeight) < LABEL_CORE_HALF_HEIGHT
+    }
+
+    /**
+     * Where [entity]'s origin is in [frame] (one of its ancestors), composed from the local
+     * transforms on the way up. Per-frame callers use this instead of `convertPositionTo`, which
+     * the SDK logs on every call. Frames between them are unscaled (only the scene root scales).
+     */
+    private fun positionIn(entity: Entity, frame: Entity): Vector3? {
+        var p = entity.transform().position
+        var parent = entity.getParent()
+        while (parent != null && parent !== frame) {
+            val t = parent.transform()
+            p = t.quaternion.rotateVector(p) + t.position
+            parent = parent.getParent()
+        }
+        return if (parent === frame) p else null
+    }
+
+    private fun updateFacing(entity: Entity, follow: Float) {
+        val facing = entity.components[FacingComponent::class.java] ?: return
+        // Shortest way round, eased like the orbs so a change of side reads as a turn.
+        val delta = ((facing.targetYaw - facing.shownYaw) % 360f + 540f) % 360f - 180f
+        if (abs(delta) < 0.05f) {
+            if (facing.shownYaw == facing.targetYaw) return
+            facing.shownYaw = facing.targetYaw
+        } else {
+            facing.shownYaw += delta * follow * 0.6f
+        }
+        entity.transform().setEulerAngles(EulerAngles(0f, facing.shownYaw, 0f))
+    }
+
+    private fun updateTether(entity: Entity) {
+        val tether = entity.components[TetherComponent::class.java] ?: return
+        val frame = tether.frame ?: return
+        val a = tether.from?.let { positionIn(it, frame) } ?: return
+        val b = tether.to?.let { positionIn(it, frame) } ?: return
+        val n = tether.dots.size
+        tether.dots.forEachIndexed { i, dot ->
+            val f = (i + 1f) / (n + 1f)
+            dot.transform().setPosition(Vector3(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f))
+        }
     }
 
     /** One ring per wave: it grows out of the halo and fades; waiting agents send one every few seconds. */
@@ -255,19 +375,26 @@ class OrbitSystem : System() {
         const val RIPPLE_MAX_SCALE = 2.6f
         const val RIPPLE_GAIN = 0.85f
         const val SPIN_DAMPING = 1.6
+        /** A departing agent's orb fades out over this long. */
+        const val FADE_SECONDS = 0.45
+        /** A label centre this close to the core (scene meters) would hide it. */
+        const val LABEL_CORE_HALF_WIDTH = 0.09f
+        const val LABEL_CORE_HALF_HEIGHT = 0.07f
     }
 }
 
 internal fun OrbColor.toColor4(alpha: Float) = Color4(r, g, b, alpha)
 
 /** What letting go of a held orb would do; shown next to the core while dragging. */
-enum class DropHint { OPEN, SNOOZE }
+enum class DropHint { OPEN, SNOOZE, CLEAR }
 
 /** What letting go of a held orb did. */
 sealed interface DropResult {
     data object None : DropResult
     data class Open(val agentId: String) : DropResult
     data class Snooze(val agentId: String) : DropResult
+    /** A finished agent flung away: clear it from Orca's list. */
+    data class Clear(val agentId: String) : DropResult
 }
 
 /**
@@ -286,6 +413,16 @@ class OrbitScene {
         var label: Entity? = null,
         /** Whether the published accessibility actions include "remind me later". */
         var offersSnooze: Boolean = false,
+        /** Whether the published accessibility actions include "clear from the list". */
+        var offersClear: Boolean = false,
+        /** Tilted red ring a failed agent wears (shape, not only colour, says "failed"). */
+        var failRing: Entity? = null,
+        /** Core scale the hit sphere was sized for. */
+        var hitScale: Float = 1f,
+        /** Halo brightness: finished turns nobody has read yet glow a little brighter. */
+        var haloGain: Float = HALO_GAIN,
+        /** When the orb started fading out (elapsed realtime), 0 while it is alive. */
+        var retiredAtMillis: Long = 0L,
     )
 
     /** One cue that arrived before its orb existed (the snapshot and the cue race). */
@@ -318,7 +455,18 @@ class OrbitScene {
     private var fitScale = 1f
     private var drag: Drag? = null
     private val pending = ArrayList<PendingCue>()
+    /** Agents the current plan does not draw (orb budget, compact volume): their cues use the core. */
+    private var undrawn: Set<String> = emptySet()
     private val players = ArrayList<AudioPlayerController>()
+    /** Orbs whose agent left, fading out; destroyed once invisible. */
+    private val dying = ArrayList<Orb>()
+    /** Guide rings under the orbit rings, rebuilt when the planned radii change. */
+    private var guides: List<RingGuide> = emptyList()
+    private val guideRings = ArrayList<Entity>()
+    /** Waiting worker id -> (coordinator id, dotted tether entity). */
+    private val tethers = HashMap<String, Pair<String, Entity>>()
+    /** Turns of the attention frame and of the orbit planes, both toward the user's side. */
+    private var facings: List<FacingComponent> = emptyList()
 
     /*
      * Resource ownership: destroying an entity releases the resources it owns, so anything shared
@@ -329,6 +477,8 @@ class OrbitScene {
     private var orbMesh: MeshResource? = null
     private var haloMesh: MeshResource? = null
     private var rippleMesh: MeshResource? = null
+    private var tetherDotMesh: MeshResource? = null
+    private var failRingMesh: MeshResource? = null
     private var sounds: Map<AttentionCue, AudioResource> = emptyMap()
     /** Set by [destroy]; resources handed over afterwards are released instead of adopted. */
     private var disposed = false
@@ -352,6 +502,18 @@ class OrbitScene {
      * in the plane facing them, so pushing an orb "into" the core needs no precise depth.
      */
     var viewpoint: ViewPoint = ViewPoint.Front
+        set(value) {
+            field = value
+            // The arc, the details panel and the hints turn to the user's side of the volume.
+            val yaw = yawFor(value)
+            facings.forEach { it.targetYaw = yaw }
+            orbs.values.forEach { it.component.view = value }
+        }
+
+    /** Whether a finished agent can be cleared from Orca's list (live data only). Set by the window. */
+    var canClearAgent: (AgentSummary) -> Boolean = { false }
+    var clearActionLabel: String = "Clear from list"
+    var onClearAgent: (String) -> Boolean = { false }
 
     private var viewContent: SpatialViewContent? = null
     private var coreEntity: Entity? = null
@@ -369,23 +531,60 @@ class OrbitScene {
         this.fitScale = fitScale
         val sceneRoot = Entity().apply { transform().setScaleVector(Vector3(fitScale)) }
         // Tilt the orbit planes toward the viewer so rings read as ellipses, not lines, at eye level.
+        // The tilt turns with the user's side, so from the side the rings do not stand on edge and
+        // the labels riding them stay upright.
+        val orbitFacing = FacingComponent().also {
+            it.targetYaw = yawFor(viewpoint)
+            it.shownYaw = it.targetYaw
+        }
+        val orbitTurn = Entity().apply {
+            transform().setEulerAngles(EulerAngles(0f, orbitFacing.shownYaw, 0f))
+            components.set(orbitFacing)
+        }
         val tiltRoot = Entity().apply { transform().setEulerAngles(EulerAngles(ORBIT_TILT_DEGREES, 0f, 0f)) }
         val spinState = SpinComponent()
         val spinRoot = Entity().apply {
             transform()
             components.set(spinState)
         }
-        val attentionRoot = Entity().apply { transform() }
-        sceneRoot.addChild(tiltRoot)
+        val facing = FacingComponent().also {
+            it.targetYaw = yawFor(viewpoint)
+            it.shownYaw = it.targetYaw
+        }
+        val attentionRoot = Entity().apply {
+            transform().setEulerAngles(EulerAngles(0f, facing.shownYaw, 0f))
+            components.set(facing)
+        }
+        sceneRoot.addChild(orbitTurn)
+        orbitTurn.addChild(tiltRoot)
         tiltRoot.addChild(spinRoot)
         sceneRoot.addChild(attentionRoot)
         buildCore(content, sceneRoot)
-        buildRings(spinRoot)
         content.addEntity(sceneRoot)
         root = sceneRoot
         spin = spinRoot
         this.spinState = spinState
         attention = attentionRoot
+        facings = listOf(facing, orbitFacing)
+    }
+
+    /** Scale of the whole constellation; follows the volume when the user resizes it. */
+    fun setFitScale(scale: Float) {
+        if (scale == fitScale) return
+        fitScale = scale
+        root?.transform()?.setScaleVector(Vector3(scale))
+    }
+
+    /**
+     * Turn of the attention frame toward the user. The system names the side of the volume the
+     * user sees: [ViewPoint.Left] means they stand at the volume's own left, which is +x in the
+     * scene (their right when they faced its front), and a positive yaw turns +z toward +x.
+     */
+    private fun yawFor(view: ViewPoint): Float = when (view) {
+        ViewPoint.Left -> 90f
+        ViewPoint.Back -> 180f
+        ViewPoint.Right -> -90f
+        else -> 0f
     }
 
     private fun buildCore(content: SpatialViewContent, parent: Entity) {
@@ -422,40 +621,60 @@ class OrbitScene {
         content.setAccessibilityActions(core, ORBIT_CORE_SEMANTIC_ID) {}
     }
 
-    /** Faint rings make the bands legible: active (inner), results (middle), quiet (outer). */
-    private fun buildRings(parent: Entity) {
-        val bands = listOf(OrbitLayout.Band.ACTIVE, OrbitLayout.Band.RESULTS, OrbitLayout.Band.QUIET)
-        bands.forEach { band ->
+    /**
+     * Faint guide rings make the bands legible: active (inner), results (middle), quiet (outer),
+     * plus any overflow ring. Rebuilt only when the planned radii change.
+     */
+    private fun updateGuides(wanted: List<RingGuide>) {
+        if (wanted == guides) return
+        val spinRoot = spin ?: return
+        // Each ring owns its mesh and material, so destroying it releases both.
+        guideRings.forEach { it.destroy(true) }
+        guideRings.clear()
+        wanted.forEach { guide ->
             val material = UnlitMaterial.create(BlendingMode.ADD).apply {
                 setBaseColor(Color4(0.20f, 0.30f, 0.48f, 1f))
                 setDepthWrite(false)
             }
             // createTorus(outerRingRadius, innerRingRadius): a thin band around the orbit radius.
             val ring = ModelEntity(
-                MeshResource.createTorus(band.baseRadius + RING_HALF_WIDTH, band.baseRadius - RING_HALF_WIDTH),
+                MeshResource.createTorus(guide.radiusMeters + RING_HALF_WIDTH, guide.radiusMeters - RING_HALF_WIDTH),
                 material,
             )
-            ring.transform().setPosition(Vector3(0f, band.height, 0f))
-            parent.addChild(ring)
+            ring.transform().setPosition(Vector3(0f, guide.heightMeters, 0f))
+            spinRoot.addChild(ring)
+            guideRings += ring
         }
+        guides = wanted
     }
 
     /**
-     * Reconciles orbs with [agents] and the attention state: snoozed agents drift on the outer
-     * ring, agents that keep asking send ripples, and the core shows the overall mood.
+     * Reconciles orbs with the [plan] and the attention state: snoozed agents drift on the outer
+     * ring, agents that keep asking send ripples, workers circle their coordinator (or, waiting,
+     * keep a tether to it), failed agents wear a red ring, and the core shows the overall mood.
+     * Agents the plan leaves out get no orb; agents that left fade out.
      */
-    fun sync(content: SpatialViewContent, agents: List<AgentSummary>, selectedId: String?, waiting: Map<String, AttentionItem>) {
+    fun sync(
+        content: SpatialViewContent,
+        agents: List<AgentSummary>,
+        selectedId: String?,
+        waiting: Map<String, AttentionItem>,
+        plan: OrbitPlan,
+    ) {
+        undrawn = plan.hidden.toHashSet()
+        val sceneRoot = root ?: return
         val spinRoot = spin ?: return
-        val attentionRoot = attention ?: return
+        reapFaded()
         attentionById = waiting
         val snoozed = waiting.values.filter { it.snoozed }.mapTo(HashSet()) { it.agentId }
-        val slots = OrbitLayout.plan(agents, snoozed = snoozed).associateBy { it.agentId }
+        val slots = plan.slots.associateBy { it.agentId }
         val present = agents.associateBy { it.id }
 
-        val gone = orbs.keys.filter { it !in present }
-        gone.forEach { id -> orbs.remove(id)?.let { removeOrb(it) } }
+        val gone = orbs.keys.filter { it !in slots || it !in present }
+        gone.forEach { id -> orbs.remove(id)?.let { retireOrb(it) } }
         agentsById.clear()
         agentsById.putAll(present)
+        updateGuides(plan.guides)
         val shown = AgentSnapshot(agents, SnapshotSource.NONE, 0L)
         coreEntity?.components?.get(AccessibilityComponent::class.java)?.let { a11y ->
             val (label, value) = describeCore(shown)
@@ -466,35 +685,42 @@ class OrbitScene {
         val failed = agents.count { OrbVisuals.moodOf(it.status) == OrbMood.FAILED }
         coreState?.target = CoreAmbience.of(asking, failed)
 
-        agents.forEach { agent ->
-            val slot = slots[agent.id] ?: return@forEach
+        // Coordinators first, so their workers have an orb to circle.
+        plan.slots.sortedBy { if (it.satellite) 1 else 0 }.forEach { slot ->
+            val agent = present[slot.agentId] ?: return@forEach
             val isSnoozed = agent.id in snoozed
             val style = if (isSnoozed) OrbVisuals.snoozedStyle() else OrbVisuals.styleOf(agent.status)
-            val frame = if (slot.band == OrbitLayout.Band.ATTENTION) attentionRoot else spinRoot
+            val frame = frameFor(slot) ?: spinRoot
             val orb = orbs.getOrPut(agent.id) { createOrb(content, agent, slot, frame) }
             if (!orb.component.dragging && orb.root.getParent() !== frame) {
-                // Changing frames (orbit <-> attention arc): keep the orb where it is on screen and
-                // let it fly to its new slot instead of jumping.
+                // Changing frames (orbit <-> attention arc <-> coordinator): keep the orb where it
+                // is on screen and let it fly to its new slot instead of jumping.
                 moveToFrame(orb, frame)
             }
             orb.component.slot = slot
             orb.label?.transform()?.setPosition(labelOffset(slot))
             orb.component.style = style
             orb.component.selected = agent.id == selectedId
-            if (orb.color != style.color) {
+            val haloGain = if (agent.unread && agent.status in FINISHED_STATUSES) UNREAD_HALO_GAIN else HALO_GAIN
+            if (orb.color != style.color || orb.haloGain != haloGain) {
                 orb.color = style.color
+                orb.haloGain = haloGain
                 applyColor(orb, style.color)
             }
-            orb.core.transform().setScaleVector(Vector3(slot.scale * style.radiusMeters / OrbVisuals.BASE_RADIUS_METERS))
+            val coreScale = slot.scale * style.radiusMeters / OrbVisuals.BASE_RADIUS_METERS
+            orb.core.transform().setScaleVector(Vector3(coreScale))
+            updateHitRadius(orb, coreScale)
             orb.core.components[AccessibilityComponent::class.java]?.let { a11y ->
                 val (label, value) = describeAgent(agent)
                 if (a11y.label != label) a11y.label = label
                 if (a11y.value != value) a11y.value = value
             }
             val offersSnooze = agent.status.needsYou && !isSnoozed
-            if (orb.offersSnooze != offersSnooze) {
+            val offersClear = canClearAgent(agent)
+            if (orb.offersSnooze != offersSnooze || orb.offersClear != offersClear) {
                 orb.offersSnooze = offersSnooze
-                publishOrbSemantics(content, orb.core, agent, offersSnooze)
+                orb.offersClear = offersClear
+                publishOrbSemantics(content, orb.core, agent, offersSnooze, offersClear)
             }
             val keepsAsking = waiting[agent.id]?.escalated == true
             if (keepsAsking) {
@@ -502,12 +728,28 @@ class OrbitScene {
                 orb.component.rippleColor = OrbVisuals.styleOf(OrbMood.NEEDS_YOU).color
             }
             orb.component.ripplePeriod = if (keepsAsking) RIPPLE_PERIOD_SECONDS else 0.0
+            val showsFailure = !isSnoozed && OrbVisuals.moodOf(agent.status) == OrbMood.FAILED
+            if (showsFailure) {
+                ensureFailRing(orb).let { if (!it.selfEnabled) it.enabled = true }
+            } else {
+                orb.failRing?.let { if (it.selfEnabled) it.enabled = false }
+            }
         }
+        updateTethers(plan.slots, sceneRoot)
         replayPending()
+    }
+
+    /** The frame an orb belongs in: its coordinator's orb, the attention arc, or the orbit. */
+    private fun frameFor(slot: OrbSlot?): Entity? = when {
+        slot == null -> spin
+        slot.parentId != null -> orbs[slot.parentId]?.root ?: spin
+        slot.band == OrbitLayout.Band.ATTENTION -> attention
+        else -> spin
     }
 
     private fun createOrb(content: SpatialViewContent, agent: AgentSummary, slot: OrbSlot, parent: Entity): Orb {
         val style = OrbVisuals.styleOf(agent.status)
+        val initialScale = slot.scale * style.radiusMeters / OrbVisuals.BASE_RADIUS_METERS
         val coreMaterial = UnlitMaterial.create(BlendingMode.OPAQUE)
         val haloMaterial = UnlitMaterial.create(BlendingMode.ADD).apply { setDepthWrite(false) }
         val coreMesh = sharedSphere(orbMesh, OrbVisuals.BASE_RADIUS_METERS).also { orbMesh = it }
@@ -519,7 +761,7 @@ class OrbitScene {
             // A generous hit sphere: small orbs at arm's length are hard to target precisely.
             components.set(
                 CollisionComponent(
-                    collisionShape = listOf(ShapeResource.createSphere(radius = OrbVisuals.BASE_RADIUS_METERS * 1.6f)),
+                    collisionShape = listOf(ShapeResource.createSphere(radius = hitRadius(initialScale))),
                     physicsMaterial = PhysicsMaterialResource(),
                 ),
             )
@@ -531,6 +773,8 @@ class OrbitScene {
             it.style = style
             it.phase = (agent.id.hashCode() and 0xffff) / 65535.0 * Math.PI * 2
             it.halo = halo
+            it.frameRef = root
+            it.view = viewpoint
         }
         val root = Entity().apply {
             // Born in the core: the orb flies out to its slot.
@@ -542,18 +786,41 @@ class OrbitScene {
         parent.addChild(root)
         hitIds[core.id] = agent.id
         val offersSnooze = agent.status.needsYou && attentionById[agent.id]?.snoozed != true
-        publishOrbSemantics(content, core, agent, offersSnooze)
-        val orb = Orb(root, core, coreMaterial, haloMaterial, component, style.color, offersSnooze = offersSnooze)
+        val offersClear = canClearAgent(agent)
+        publishOrbSemantics(content, core, agent, offersSnooze, offersClear)
+        val orb = Orb(
+            root, core, coreMaterial, haloMaterial, component, style.color,
+            offersSnooze = offersSnooze, offersClear = offersClear, hitScale = initialScale,
+        )
         applyColor(orb, style.color)
         return orb
+    }
+
+    /** Hit sphere radius in the orb's own units, never below [MIN_HIT_RADIUS] in the scene. */
+    private fun hitRadius(coreScale: Float): Float =
+        max(OrbVisuals.BASE_RADIUS_METERS * 1.6f, MIN_HIT_RADIUS / coreScale.coerceAtLeast(0.1f))
+
+    /** Re-sizes the hit sphere when the orb's scale changed a lot (crowding, becoming a satellite). */
+    private fun updateHitRadius(orb: Orb, coreScale: Float) {
+        if (abs(coreScale - orb.hitScale) < orb.hitScale * 0.4f) return
+        orb.core.components[CollisionComponent::class.java]?.collisionShape =
+            listOf(ShapeResource.createSphere(radius = hitRadius(coreScale)))
+        orb.hitScale = coreScale
     }
 
     /**
      * Each orb is an Accessibility element: label = agent title, value = status (and workspace).
      * Click selects it (same as a tap); "Open in Workbench" focuses its worktree (same as dropping
-     * it on the core); "Remind me later" snoozes a waiting agent (same as flinging it away).
+     * it on the core); "Remind me later" snoozes a waiting agent and "Clear from list" clears a
+     * finished one (same as flinging it away).
      */
-    private fun publishOrbSemantics(content: SpatialViewContent, core: Entity, agent: AgentSummary, offersSnooze: Boolean) {
+    private fun publishOrbSemantics(
+        content: SpatialViewContent,
+        core: Entity,
+        agent: AgentSummary,
+        offersSnooze: Boolean,
+        offersClear: Boolean,
+    ) {
         val (label, value) = describeAgent(agent)
         core.components.set(AccessibilityComponent(label = label, value = value).apply { isAccessibilityElement = true })
         val agentId = agent.id
@@ -573,6 +840,7 @@ class OrbitScene {
                     }
                 },
                 if (offersSnooze) CustomAccessibilityAction(snoozeActionLabel) { onSnoozeAgent(agentId) } else null,
+                if (offersClear) CustomAccessibilityAction(clearActionLabel) { onClearAgent(agentId) } else null,
             )
         }
     }
@@ -580,7 +848,8 @@ class OrbitScene {
     private fun applyColor(orb: Orb, color: OrbColor) {
         orb.coreMaterial.setBaseColor(Color4(color.r, color.g, color.b, 1f))
         // Additive halo: a dimmed copy of the colour reads as glow without washing out the core.
-        orb.haloMaterial.setBaseColor(Color4(color.r * HALO_GAIN, color.g * HALO_GAIN, color.b * HALO_GAIN, 1f))
+        val gain = orb.haloGain
+        orb.haloMaterial.setBaseColor(Color4(color.r * gain, color.g * gain, color.b * gain, 1f))
     }
 
     /** The ripple ring of an orb, created on first use; it faces the viewer and starts hidden. */
@@ -608,6 +877,72 @@ class OrbitScene {
         return holder
     }
 
+    /** The tilted red ring of a failed agent, created on first use. */
+    private fun ensureFailRing(orb: Orb): Entity {
+        orb.failRing?.let { return it }
+        val mesh = failRingMesh?.takeIf { it.valid }
+            ?: MeshResource.createTorus(FAIL_RING_RADIUS + FAIL_RING_HALF_WIDTH, FAIL_RING_RADIUS - FAIL_RING_HALF_WIDTH)
+                .also { it.toGlobal() }
+                .also { failRingMesh = it }
+        // Its own material, owned (and released) by the ring.
+        val material = UnlitMaterial.create(BlendingMode.OPAQUE).apply { setBaseColor(FAIL_RING_COLOR) }
+        // Tilted like a small planet's ring; a child of the core so it scales with the orb.
+        val ring = ModelEntity(mesh, material).apply { transform().setEulerAngles(EulerAngles(FAIL_RING_TILT, 0f, 18f)) }
+        orb.core.addChild(ring)
+        orb.failRing = ring
+        return ring
+    }
+
+    /** Dotted tethers from waiting workers on the arc back to their coordinators. */
+    private fun updateTethers(slots: List<OrbSlot>, sceneRoot: Entity) {
+        val wanted = slots.mapNotNull { slot -> slot.tetherTo?.let { slot.agentId to it } }.toMap()
+        tethers.entries.removeAll { (worker, link) ->
+            val stale = wanted[worker] != link.first || worker !in orbs || link.first !in orbs
+            if (stale) link.second.destroy(true)
+            stale
+        }
+        wanted.forEach { (worker, coordinator) ->
+            if (worker in tethers) return@forEach
+            val from = orbs[worker]?.root ?: return@forEach
+            val to = orbs[coordinator]?.root ?: return@forEach
+            tethers[worker] = coordinator to createTether(sceneRoot, from, to)
+        }
+    }
+
+    private fun createTether(sceneRoot: Entity, from: Entity, to: Entity): Entity {
+        val mesh = tetherDotMesh?.takeIf { it.valid }
+            ?: MeshResource.createSphere(TETHER_DOT_RADIUS).also { it.toGlobal() }.also { tetherDotMesh = it }
+        val c = OrbVisuals.styleOf(OrbMood.NEEDS_YOU).color
+        val dots = (0 until TETHER_DOTS).map {
+            // One material per dot: each dot owns (and on destroy releases) its own.
+            val material = UnlitMaterial.create(BlendingMode.ADD).apply {
+                setBaseColor(Color4(c.r * TETHER_GAIN, c.g * TETHER_GAIN, c.b * TETHER_GAIN, 1f))
+                setDepthWrite(false)
+            }
+            ModelEntity(mesh, material).apply { transform() }
+        }
+        val holder = Entity().apply {
+            transform()
+            components.set(TetherComponent().also {
+                it.from = from
+                it.to = to
+                it.frame = sceneRoot
+                it.dots = dots
+            })
+        }
+        dots.forEach { holder.addChild(it) }
+        sceneRoot.addChild(holder)
+        return holder
+    }
+
+    private fun removeTethersOf(agentId: String) {
+        tethers.entries.removeAll { (worker, link) ->
+            val involved = worker == agentId || link.first == agentId
+            if (involved) link.second.destroy(true)
+            involved
+        }
+    }
+
     private fun moveToFrame(orb: Orb, frame: Entity) {
         val here = runCatching { orb.root.convertPositionTo(Vector3(0f, 0f, 0f), frame) }.getOrNull()
         orb.root.removeFromParent()
@@ -615,13 +950,36 @@ class OrbitScene {
         frame.addChild(orb.root)
     }
 
-    private fun removeOrb(orb: Orb) {
+    /**
+     * Its agent left (or is no longer drawn): it stops being interactive at once, hands any
+     * workers riding on it back to the orbit, and fades out where it is.
+     */
+    private fun retireOrb(orb: Orb) {
+        releaseOrb(orb)
+        removeTethersOf(orb.component.agentId)
+        val spinRoot = spin
+        if (spinRoot != null) {
+            (orbs.values + dying).filter { it.root.getParent() === orb.root }.forEach { moveToFrame(it, spinRoot) }
+        }
+        orb.root.components.set(OpacityControllerComponent(1f))
+        orb.component.fadeStart = OrbitClock.seconds
+        orb.retiredAtMillis = SystemClock.elapsedRealtime()
+        dying += orb
+    }
+
+    /** Detaches everything that refers to the orb from outside (input, semantics, label, sound). */
+    private fun releaseOrb(orb: Orb) {
         hitIds.remove(orb.core.id)
         viewContent?.clearAccessibilityActions(orb.core)
+        // The agent is gone now, not when the fade ends: a screen reader must not find it, and a
+        // pinch must not land on it, while it fades.
+        orb.core.components.remove(AccessibilityComponent::class.java)
+        orb.core.components.remove(CollisionComponent::class.java)
         orb.label?.let { label ->
             label.removeFromParent()
             orb.label = null
         }
+        orb.component.label = null
         if ((drag as? Drag.OrbDrag)?.agentId == orb.component.agentId) {
             drag = null
             coreState?.hot = false
@@ -631,7 +989,18 @@ class OrbitScene {
         players.removeAll { player ->
             (player.entity === orb.root).also { if (it) closePlayer(player) }
         }
-        orb.root.destroy(true)
+    }
+
+    /**
+     * Destroys orbs that have finished fading out. The fade advances only while the volume runs
+     * its systems, so orbs also go once the fade's time has passed. Called on every sync and on
+     * the window's slow clock (live data may not change for a long time).
+     */
+    fun reapFaded() {
+        val now = SystemClock.elapsedRealtime()
+        dying.removeAll { orb ->
+            (orb.component.faded || now - orb.retiredAtMillis > FADE_DEADLINE_MILLIS).also { if (it) orb.root.destroy(true) }
+        }
     }
 
     /** Parents an attachment label to its orb (or re-parents after a re-layout). */
@@ -644,6 +1013,7 @@ class OrbitScene {
         faceViewer(label)
         orb.root.addChild(label)
         orb.label = label
+        orb.component.label = label
     }
 
     /** Above the orb; neighbours on the attention arc stagger so their labels never overlap. */
@@ -656,6 +1026,7 @@ class OrbitScene {
             if (id !in keep) {
                 orb.label?.removeFromParent()
                 orb.label = null
+                orb.component.label = null
             }
         }
     }
@@ -668,7 +1039,9 @@ class OrbitScene {
             FixedPanel.MESSAGE -> messagePanel
             FixedPanel.CORE_LABEL -> coreLabel
         }
-        if (current === panel && panel.getParent() === sceneRoot) return
+        // The details panel and the hints turn with the attention frame to the user's side.
+        val parent = if (kind == FixedPanel.CORE_LABEL) sceneRoot else attention ?: sceneRoot
+        if (current === panel && panel.getParent() === parent) return
         panel.removeFromParent()
         val position = when (kind) {
             // Above the attention arc and in front of its labels, so it never hides an orb.
@@ -678,7 +1051,7 @@ class OrbitScene {
         }
         panel.transform().setPosition(position)
         faceViewer(panel)
-        sceneRoot.addChild(panel)
+        parent.addChild(panel)
         when (kind) {
             FixedPanel.DETAILS -> detailsPanel = panel
             FixedPanel.MESSAGE -> messagePanel = panel
@@ -780,7 +1153,10 @@ class OrbitScene {
         }
     }
 
-    /** Lets go: into the core opens the agent, flung away snoozes it, anywhere else it flies home. */
+    /**
+     * Lets go: into the core opens the agent; flung away it snoozes a waiting agent or clears a
+     * finished one; anywhere else it flies home.
+     */
     fun endDrag(): DropResult {
         val held = drag ?: return DropResult.None
         drag = null
@@ -801,12 +1177,12 @@ class OrbitScene {
                 val outward = if (distance > 1e-4f) (va * a + vb * b) / distance else 0f
                 val moved = moved(held, p)
                 Log.i(TAG, "Let go %.3f m from the core as seen from %s, moved %.3f m, outward %.2f m/s".format(distance, viewpoint, moved, outward))
+                val flung = distance >= FLING_RADIUS || (outward >= FLING_SPEED && distance >= FLING_MIN_RADIUS)
                 val result = when {
                     moved < MIN_TRAVEL -> DropResult.None
                     distance <= CAPTURE_RADIUS -> DropResult.Open(held.agentId)
-                    canSnooze(held.agentId) &&
-                        (distance >= FLING_RADIUS || (outward >= FLING_SPEED && distance >= FLING_MIN_RADIUS)) ->
-                        DropResult.Snooze(held.agentId)
+                    flung && canSnooze(held.agentId) -> DropResult.Snooze(held.agentId)
+                    flung && canClear(held.agentId) -> DropResult.Clear(held.agentId)
                     else -> DropResult.None
                 }
                 settle(orb, swallowed = result is DropResult.Open)
@@ -830,11 +1206,13 @@ class OrbitScene {
     }
 
     private fun settle(orb: Orb, swallowed: Boolean) {
-        val frame = (if (orb.component.slot?.band == OrbitLayout.Band.ATTENTION) attention else spin) ?: return
+        val frame = frameFor(orb.component.slot) ?: return
         moveToFrame(orb, frame)
         if (swallowed) {
-            // Into the core and back out: the drop "took", and the orb returns to its slot.
-            orb.root.transform().setPosition(Vector3(0f, 0f, 0f))
+            // Into the core and back out: the drop "took", and the orb returns to its slot from
+            // the core (a worker's frame is its coordinator, so measure where the core is in it).
+            val core = coreEntity?.let { runCatching { it.convertPositionTo(Vector3(0f, 0f, 0f), frame) }.getOrNull() }
+            orb.root.transform().setPosition(core ?: Vector3(0f, 0f, 0f))
             coreState?.flashUntil = OrbitClock.seconds + 0.8
         }
         orb.component.dragging = false
@@ -846,7 +1224,8 @@ class OrbitScene {
         val distance = length(a, b, 0f)
         return when {
             distance <= CAPTURE_RADIUS -> DropHint.OPEN
-            canSnooze(held.agentId) && distance >= FLING_RADIUS -> DropHint.SNOOZE
+            distance >= FLING_RADIUS && canSnooze(held.agentId) -> DropHint.SNOOZE
+            distance >= FLING_RADIUS && canClear(held.agentId) -> DropHint.CLEAR
             else -> null
         }
     }
@@ -863,6 +1242,8 @@ class OrbitScene {
 
     private fun canSnooze(agentId: String): Boolean =
         agentsById[agentId]?.status?.needsYou == true && attentionById[agentId]?.snoozed != true
+
+    private fun canClear(agentId: String): Boolean = agentsById[agentId]?.let(canClearAgent) == true
 
     private fun length(x: Float, y: Float, z: Float) = sqrt(x * x + y * y + z * z)
 
@@ -887,7 +1268,8 @@ class OrbitScene {
         cues.forEach { (agentId, cue) ->
             val orb = orbs[agentId]
             if (orb == null) {
-                pending += PendingCue(agentId, flash = cue, chime = null, volume = 0f, at = OrbitClock.seconds)
+                // No orb coming for an undrawn agent; the core's light already tells its mood.
+                if (agentId !in undrawn) pending += PendingCue(agentId, flash = cue, chime = null, volume = 0f, at = OrbitClock.seconds)
                 return@forEach
             }
             orb.component.flashUntil = OrbitClock.seconds + 1.2
@@ -899,11 +1281,14 @@ class OrbitScene {
 
     /**
      * Plays a cue from the agent's orb, or from the core when [agentId] is null (several agents at
-     * once). Returns false when there is nothing to play it on yet; it is retried after the next
-     * [sync] if the orb appears shortly.
+     * once) or the agent has no orb in this plan. Returns false when there is nothing to play it
+     * on yet; it is retried after the next [sync] if the orb appears shortly.
      */
     fun chime(cue: AttentionCue, agentId: String?, volume: Float): Boolean {
-        val emitter = if (agentId == null) coreEntity else orbs[agentId]?.root
+        val emitter = when {
+            agentId == null -> coreEntity
+            else -> orbs[agentId]?.root ?: coreEntity.takeIf { agentId in undrawn }
+        }
         if (emitter == null) {
             if (agentId != null) pending += PendingCue(agentId, flash = null, chime = cue, volume = volume, at = OrbitClock.seconds)
             return false
@@ -912,7 +1297,9 @@ class OrbitScene {
         reapPlayers()
         return runCatching {
             if (!emitter.components.has(ObjectAudioComponent::class.java)) {
-                emitter.components.set(ObjectAudioComponent())
+                // Fixed level: a chime stays audible when the orbit sits across the room, while
+                // its direction still says which orb it came from.
+                emitter.components.set(ObjectAudioComponent(distanceAttenuationMode = DistanceAttenuationMode.FIXED))
             }
             val player = emitter.prepareAudio(sound)
             if (!player.valid) return@runCatching false
@@ -927,8 +1314,10 @@ class OrbitScene {
     private fun replayPending() {
         if (pending.isEmpty()) return
         val now = OrbitClock.seconds
-        val due = pending.filter { orbs.containsKey(it.agentId) && now - it.at <= PENDING_SECONDS }
-        pending.removeAll { orbs.containsKey(it.agentId) || now - it.at > PENDING_SECONDS }
+        // Ready once the orb exists, or once the plan says the agent is not drawn (core plays it).
+        val ready = { cue: PendingCue -> orbs.containsKey(cue.agentId) || cue.agentId in undrawn }
+        val due = pending.filter { ready(it) && now - it.at <= PENDING_SECONDS }
+        pending.removeAll { ready(it) || now - it.at > PENDING_SECONDS }
         due.forEach { cue ->
             cue.flash?.let { flash(mapOf(cue.agentId to it)) }
             cue.chime?.let { chime(it, cue.agentId, cue.volume) }
@@ -957,8 +1346,15 @@ class OrbitScene {
         players.forEach(::closePlayer)
         players.clear()
         pending.clear()
-        orbs.values.forEach { removeOrb(it) }
+        undrawn = emptySet()
+        // Release what refers to the orbs; destroying the root below destroys every entity once.
+        (orbs.values + dying).forEach { releaseOrb(it) }
         orbs.clear()
+        dying.clear()
+        tethers.clear()
+        guideRings.clear()
+        guides = emptyList()
+        facings = emptyList()
         hitIds.clear()
         listOf(detailsPanel, messagePanel, coreLabel).forEach { it?.removeFromParent() }
         detailsPanel = null
@@ -974,10 +1370,12 @@ class OrbitScene {
         viewContent = null
         agentsById.clear()
         // Shared resources go last, once no entity references them any more.
-        listOfNotNull(orbMesh, haloMesh, rippleMesh).forEach(::closeQuietly)
+        listOfNotNull(orbMesh, haloMesh, rippleMesh, tetherDotMesh, failRingMesh).forEach(::closeQuietly)
         orbMesh = null
         haloMesh = null
         rippleMesh = null
+        tetherDotMesh = null
+        failRingMesh = null
         sounds.values.forEach(::closeQuietly)
         sounds = emptyMap()
     }
@@ -988,6 +1386,8 @@ class OrbitScene {
         private const val TAG = "OrcaOrbitScene"
         const val HIT_PREFIX = "orb:"
         const val ORBIT_TILT_DEGREES = 24f
+        /** Wall-clock limit for a fade, for volumes whose systems are not running. */
+        const val FADE_DEADLINE_MILLIS = 2_000L
         const val AGENT_SEMANTIC_PREFIX = "orbit.agent."
 
         /** Stable, non-sensitive automation id for an agent orb (derived from its pane key). */
@@ -997,6 +1397,18 @@ class OrbitScene {
         /** Height between label tiers (scene meters): a label is about this tall. */
         private const val LABEL_TIER_STEP = 0.042f
         private const val HALO_GAIN = 0.5f
+        private const val UNREAD_HALO_GAIN = 0.85f
+        private val FINISHED_STATUSES = setOf(AgentStatus.DONE, AgentStatus.FAILED, AgentStatus.INTERRUPTED, AgentStatus.UNCONFIRMED)
+
+        /** Smallest hit sphere (scene meters), so crowded orbs and satellites stay easy to pick. */
+        private const val MIN_HIT_RADIUS = 0.03f
+        private const val FAIL_RING_RADIUS = OrbVisuals.BASE_RADIUS_METERS * 1.45f
+        private const val FAIL_RING_HALF_WIDTH = 0.0024f
+        private const val FAIL_RING_TILT = 68f
+        private val FAIL_RING_COLOR = Color4(1f, 0.52f, 0.52f, 1f)
+        private const val TETHER_DOTS = 5
+        private const val TETHER_DOT_RADIUS = 0.0035f
+        private const val TETHER_GAIN = 0.7f
 
         private const val RIPPLE_RADIUS = OrbVisuals.BASE_RADIUS_METERS * 1.9f
         private const val RIPPLE_HALF_WIDTH = 0.0022f

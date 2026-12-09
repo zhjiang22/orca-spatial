@@ -47,6 +47,7 @@ import com.example.orcaspatial.p56f38d9d.data.AgentHub
 import com.example.orcaspatial.p56f38d9d.data.LaunchLinks
 import com.example.orcaspatial.p56f38d9d.data.OpenResult
 import com.example.orcaspatial.p56f38d9d.data.ServerStore
+import com.example.orcaspatial.p56f38d9d.data.WorkbenchCommand
 import com.example.orcaspatial.p56f38d9d.data.WorkbenchPresence
 import com.example.orcaspatial.p56f38d9d.web.PageState
 import com.example.orcaspatial.p56f38d9d.web.WorkbenchWebView
@@ -65,6 +66,7 @@ import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -278,6 +280,19 @@ private fun OrcaWebWorkbench(
                 if (request.windowId == windowId || (request.windowId == null && isPrimary)) {
                     controller.evaluate("window.__orcaSpatial && window.__orcaSpatial.focusWorktree(${JSONObject.quote(request.worktreeId)})")
                 }
+            }
+        }
+        LaunchedEffect(controller) {
+            // Clear / mark read go to the page whose Orca the headset follows; only pane keys cross.
+            AgentHub.commands.collect { command ->
+                if (command.sourceId != sourceId) return@collect
+                val keys = JSONArray(command.paneKeys).toString()
+                val script = when (command.action) {
+                    WorkbenchCommand.Action.CLEAR -> "window.__orcaSpatial && window.__orcaSpatial.clearAgents($keys)"
+                    WorkbenchCommand.Action.MARK_READ ->
+                        "window.__orcaSpatial && window.__orcaSpatial.markRead($keys, ${command.upToTimestamp.coerceAtLeast(0L)})"
+                }
+                controller.evaluate(script)
             }
         }
         val broken = page is PageState.Failed || page == PageState.Crashed

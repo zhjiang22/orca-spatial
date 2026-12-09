@@ -69,7 +69,21 @@ fun mainApp(scope: SpatialAppScope) =
             placement = { besideFocused(Placement.Orientation.Right) },
         ) {
             PicoTheme {
-                AgentOrbitWindow()
+                // Resizable between half and twice its default size; the scene scales with it.
+                Box(
+                    Modifier
+                        .windowConstraints(
+                            minWidth = OrbitVolume.width / 2,
+                            minHeight = OrbitVolume.height / 2,
+                            maxWidth = OrbitVolume.width * 2,
+                            maxHeight = OrbitVolume.height * 2,
+                            minDepth = OrbitVolume.depth / 2,
+                            maxDepth = OrbitVolume.depth * 2,
+                        )
+                        .fillMaxSize(),
+                ) {
+                    AgentOrbitWindow()
+                }
             }
         }
     }

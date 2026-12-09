@@ -3,6 +3,7 @@ package com.example.orcaspatial.p56f38d9d.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -43,6 +45,8 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionAction
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.OrbMood
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
+import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
+import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.example.orcaspatial.p56f38d9d.core.waitingMinutes
 import com.example.orcaspatial.p56f38d9d.data.AgentHub
@@ -69,13 +73,20 @@ import com.pico.spatial.ui.foundation.gesture.TargetEntity
 import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.input.pointer.interactionKindExtra
+import com.pico.spatial.ui.platform.HandController
+import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
+import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import com.pico.spatial.ui.platform.LocalVolumeViewPointManager
 import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.SpatialSoundEffect
+import com.pico.spatial.ui.platform.ViewPoint
+import com.pico.spatial.ui.platform.VolumeViewPointListener
+import com.pico.spatial.ui.platform.toHandController
 import android.content.res.Resources
 import android.os.SystemClock
 import android.util.Log
@@ -93,6 +104,8 @@ object OrbitVolume {
 }
 
 private const val TAG = "OrcaOrbit"
+/** Below this scene scale the orbit shows only the core and the agents asking for the user. */
+private const val COMPACT_SCALE = 0.55f
 private const val DETAILS_ID = "orbit-details"
 private const val DETAILS_SEMANTIC_ID = "orbit.details"
 private const val MESSAGE_SEMANTIC_ID = "orbit.message"
@@ -121,13 +134,12 @@ fun AgentOrbitWindow() {
     /** Raw drag of the current gesture (meters, SDK axes) for the gesture log. */
     val dragTotal = remember { FloatArray(3) }
 
-    // Scene scale: the constellation is designed for a ~0.30 m half-extent; fit it to this volume.
     val converter = LocalPhysicalLengthConverter.current
-    val fitScale = remember(converter) {
-        val halfW = converter.dpToLength(OrbitVolume.width / 2, LengthUnit.Meters)
-        val halfH = converter.dpToLength(OrbitVolume.height / 2, LengthUnit.Meters)
-        val halfD = converter.dpToLength(OrbitVolume.depth / 2, LengthUnit.Meters)
-        min(min(halfW / 0.30f, halfD / 0.30f), halfH / 0.25f).coerceIn(0.2f, 3f)
+    // Controller haptics for the hand doing the gesture (hands and eye-hand input do not vibrate).
+    val haptic = LocalHandControllerHaptic.current
+    var activeHand by remember { mutableStateOf(HandController.Unknown) }
+    fun buzz(type: HandControllerHapticType) {
+        if (activeHand != HandController.Unknown) haptic.feedback(type, activeHand)
     }
 
     DisposableEffect(scene) {
@@ -162,8 +174,19 @@ fun AgentOrbitWindow() {
     // Whether the user can see the orbit decides if waiting agents count as seen.
     val sighted by LocalSpatialContainerStateManager.current.isSighted
     LaunchedEffect(sighted) { AgentHub.setOrbitInView(sighted) }
-    // Which side the user looks from: drops on the core are judged in the plane facing them.
-    val viewpoint by LocalVolumeViewPointManager.current.viewpoint
+    // Which side the user looks from: the arc and the details panel turn to that side, and drops
+    // on the core are judged in the plane facing them. The SDK (6.3.4) only updates `viewpoint`
+    // while at least one listener is registered, so register one even though the state carries
+    // the value; it is applied below on the main thread.
+    val viewpointManager = LocalVolumeViewPointManager.current
+    DisposableEffect(viewpointManager) {
+        val listener = object : VolumeViewPointListener {
+            override fun onViewpointChanged(viewpoint: ViewPoint) = Unit
+        }
+        viewpointManager.addViewPointListener(listener)
+        onDispose { viewpointManager.removeViewPointListener(listener) }
+    }
+    val viewpoint by viewpointManager.viewpoint
     LaunchedEffect(viewpoint) {
         Log.i(TAG, "Viewed from $viewpoint")
         scene.viewpoint = viewpoint
@@ -174,20 +197,15 @@ fun AgentOrbitWindow() {
         while (true) {
             delay(15_000)
             now = System.currentTimeMillis()
+            scene.reapFaded()
         }
     }
 
     val agents = snapshot.agents
     val waiting = remember(waitingList) { waitingList.associateBy { it.agentId } }
+    val snoozedIds = remember(waitingList) { waitingList.filter { it.snoozed }.mapTo(HashSet()) { it.agentId } }
     val selected = agents.firstOrNull { it.id == selectedId }
     if (selectedId != null && selected == null) selectedId = null
-    val labelled = remember(agents, selectedId, waiting) {
-        agents.filter {
-            val mood = OrbVisuals.moodOf(it.status)
-            val asking = mood == OrbMood.NEEDS_YOU && waiting[it.id]?.snoozed != true
-            it.id == selectedId || asking || mood == OrbMood.FAILED
-        }
-    }
     val message: String? = when {
         agents.isNotEmpty() -> null
         snapshot.source == SnapshotSource.LIVE -> stringResource(R.string.orbit_empty)
@@ -200,43 +218,111 @@ fun AgentOrbitWindow() {
     val coreLabel = stringResource(R.string.orbit_core_label)
     val asking = waitingList.count { !it.snoozed }
     val working = agents.count { OrbVisuals.moodOf(it.status).let { m -> m == OrbMood.WORKING || m == OrbMood.MONITORING } }
-    val coreLine = when (dropHint) {
-        DropHint.OPEN -> stringResource(R.string.orbit_drop_open)
-        DropHint.SNOOZE -> stringResource(R.string.orbit_drop_snooze)
-        null -> if (agents.isEmpty()) null else stringResource(R.string.orbit_core_line, asking, working)
-    }
 
     // Accessibility: localized names/values/actions for the 3D owners, bound to the same
     // business functions as taps, drags and the details panel.
     val statusLabels = AgentStatus.entries.associateWith { statusLabel(it) }
     val coreSummary = stringResource(R.string.orbit_core_summary)
+    val childOfFormat = stringResource(R.string.orbit_child_of)
+    val titles = remember(agents) { agents.associate { it.id to it.title } }
     scene.selectActionLabel = stringResource(R.string.orbit_select)
     scene.openActionLabel = stringResource(R.string.orbit_open_in_workbench)
     scene.snoozeActionLabel = stringResource(R.string.orbit_snooze)
+    scene.clearActionLabel = stringResource(R.string.orbit_clear)
     scene.describeAgent = { agent ->
         val status = statusLabels.getValue(agent.status)
-        agent.title to (agent.workspace?.let { "$status · $it" } ?: status)
+        val base = agent.workspace?.let { "$status · $it" } ?: status
+        // A worker says whose worker it is (it circles that coordinator's orb).
+        val coordinator = agent.childOf?.takeIf { it != agent.id }?.let(titles::get)
+        agent.title to (coordinator?.let { childOfFormat.format(base, it) } ?: base)
     }
     scene.describeCore = { shown -> coreLabel to coreSummary.format(shown.agents.size, shown.needsYouCount) }
     scene.onSelectAgent = { id ->
         selectedId = if (selectedId == id) null else id
         AgentHub.acknowledge(id)
+        if (selectedId == id) AgentHub.markRead(id)
     }
     scene.onOpenAgent = { id -> AgentHub.open(id) }
     scene.onSnoozeAgent = { id -> AgentHub.snooze(id) }
-    scene.onDropHint = { hint -> dropHint = hint }
+    scene.canClearAgent = { agent -> AgentHub.canClear(agent) }
+    scene.onClearAgent = { id -> AgentHub.clear(id) }
+    scene.onDropHint = { hint ->
+        if (hint != null && hint != dropHint) buzz(HandControllerHapticType.Step)
+        dropHint = hint
+    }
     val a11yText = AttachmentA11yText(
         details = stringResource(R.string.orbit_a11y_details),
         message = stringResource(R.string.orbit_a11y_message),
         coreLabel = stringResource(R.string.orbit_a11y_core_label),
         orbLabel = stringResource(R.string.orbit_a11y_orb_label),
     )
+    val dropOpen = stringResource(R.string.orbit_drop_open)
+    val dropSnooze = stringResource(R.string.orbit_drop_snooze)
+    val dropClear = stringResource(R.string.orbit_drop_clear)
+    val coreLineFormat = stringResource(R.string.orbit_core_line)
+    val hiddenFormat = stringResource(R.string.orbit_hidden)
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Scene scale: the constellation is designed for a ~0.30 m half-extent. It follows the
+        // volume when the user resizes it (volumes resize uniformly, so depth follows width).
+        val width = if (maxWidth.value.isFinite() && maxWidth > 0.dp) maxWidth else OrbitVolume.width
+        val height = if (maxHeight.value.isFinite() && maxHeight > 0.dp) maxHeight else OrbitVolume.height
+        val fitScale = remember(width, height, converter) {
+            val halfW = converter.dpToLength(width / 2, LengthUnit.Meters)
+            val halfH = converter.dpToLength(height / 2, LengthUnit.Meters)
+            val halfD = halfW * (OrbitVolume.depth / OrbitVolume.width)
+            min(min(halfW / 0.30f, halfD / 0.30f), halfH / 0.25f).coerceIn(0.2f, 3f)
+        }
+        // Too small to read a constellation: only the core and the agents asking for the user.
+        val compact = fitScale < COMPACT_SCALE
+        LaunchedEffect(fitScale) {
+            Log.i(TAG, "Volume %.0f x %.0f dp, scale %.2f%s".format(width.value, height.value, fitScale, if (compact) ", compact" else ""))
+        }
+        val plan: OrbitPlan = remember(agents, snoozedIds, selectedId, compact) {
+            if (compact) {
+                val askingAgents = agents.filter { it.status.needsYou && it.id !in snoozedIds }
+                val shown = OrbitLayout.layout(askingAgents, snoozed = snoozedIds, keep = selectedId)
+                val drawn = shown.slots.mapTo(HashSet()) { it.agentId }
+                shown.copy(guides = emptyList(), hidden = agents.map { it.id }.filter { it !in drawn })
+            } else {
+                OrbitLayout.layout(agents, snoozed = snoozedIds, keep = selectedId)
+            }
+        }
+        val drawn = remember(plan) { plan.slots.mapTo(HashSet()) { it.agentId } }
+        val labelled = remember(agents, selectedId, waiting, drawn) {
+            agents.filter {
+                val mood = OrbVisuals.moodOf(it.status)
+                val askingNow = mood == OrbMood.NEEDS_YOU && waiting[it.id]?.snoozed != true
+                it.id in drawn && (it.id == selectedId || askingNow || mood == OrbMood.FAILED)
+            }
+        }
+        val coreLine = when (dropHint) {
+            DropHint.OPEN -> dropOpen
+            DropHint.SNOOZE -> dropSnooze
+            DropHint.CLEAR -> dropClear
+            null -> if (agents.isEmpty()) {
+                null
+            } else {
+                val line = coreLineFormat.format(asking, working)
+                if (plan.hidden.isNotEmpty()) hiddenFormat.format(line, plan.hidden.size) else line
+            }
+        }
+
         SpatialView(
             modifier = Modifier
                 .fillMaxSize()
                 .semantics { contentDescription = "Agent Orbit" }
+                .pointerInput(Unit) {
+                    // Which hand starts a gesture, for controller haptics. Observes only; never consumes.
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.firstOrNull { it.pressed && !it.previousPressed }?.let { change ->
+                                activeHand = change.interactionKindExtra.toHandController()
+                            }
+                        }
+                    }
+                }
                 .pointerInput(context, scene) {
                     detectSpatialTapGesture(context, targetedToEntity = TargetEntity.any { scene.isOrbHit(it) }) { tap ->
                         val id = scene.agentIdForHit(tap.targetEntity) ?: return@detectSpatialTapGesture
@@ -245,7 +331,7 @@ fun AgentOrbitWindow() {
                 }
                 .pointerInput(context, scene) {
                     // Pick up an orb and drop it on the core to open it, or fling it away to be
-                    // reminded later; grab the core to spin the constellation.
+                    // reminded later (or, finished, to clear it); grab the core to spin the constellation.
                     detectSpatialDragGesture(
                         context,
                         targetedToEntity = TargetEntity.any { scene.isDraggable(it) },
@@ -262,8 +348,10 @@ fun AgentOrbitWindow() {
                             when (result) {
                                 is DropResult.Open -> AgentHub.open(result.agentId)
                                 is DropResult.Snooze -> AgentHub.snooze(result.agentId)
+                                is DropResult.Clear -> AgentHub.clear(result.agentId)
                                 DropResult.None -> Unit
                             }
+                            if (result != DropResult.None) buzz(HandControllerHapticType.Press)
                             effects.playSystem(SpatialSoundEffect.OpDragEnd)
                         },
                         onDragCancel = { scene.cancelDrag() },
@@ -293,10 +381,14 @@ fun AgentOrbitWindow() {
                             agent = agent,
                             live = snapshot.source == SnapshotSource.LIVE,
                             canSnooze = agent.status.needsYou && waiting[agent.id]?.snoozed != true,
+                            canClear = AgentHub.canClear(agent),
                             onOpen = { AgentHub.open(agent.id) },
                             onSnooze = {
                                 AgentHub.snooze(agent.id)
                                 selectedId = null
+                            },
+                            onClear = {
+                                if (AgentHub.clear(agent.id)) selectedId = null
                             },
                             onClose = { selectedId = null },
                         )
@@ -307,10 +399,11 @@ fun AgentOrbitWindow() {
             },
             initial = { content, attachments ->
                 scene.build(content, fitScale = fitScale)
-                syncScene(content, attachments, scene, currentSnapshot.agents, currentWaiting, selectedId, labelled, message, selected != null, coreLine, a11yText)
+                syncScene(content, attachments, scene, currentSnapshot.agents, currentWaiting, selectedId, labelled, message, selected != null, coreLine, a11yText, plan)
             },
             update = { content, attachments ->
-                syncScene(content, attachments, scene, snapshot.agents, waiting, selectedId, labelled, message, selected != null, coreLine, a11yText)
+                scene.setFitScale(fitScale)
+                syncScene(content, attachments, scene, snapshot.agents, waiting, selectedId, labelled, message, selected != null, coreLine, a11yText, plan)
             },
         )
     }
@@ -319,6 +412,7 @@ fun AgentOrbitWindow() {
         source = snapshot.source,
         demo = demo,
         needsYou = snapshot.needsYouCount,
+        unloadedWorktrees = snapshot.unloadedWorktrees,
         onDemoChange = { AgentHub.setDemo(it) },
     )
 }
@@ -343,8 +437,9 @@ private fun syncScene(
     showDetails: Boolean,
     coreLine: String?,
     text: AttachmentA11yText,
+    plan: OrbitPlan,
 ) {
-    scene.sync(content, agents, selectedId, waiting)
+    scene.sync(content, agents, selectedId, waiting, plan)
     val keep = labelled.map { it.id }.toSet()
     scene.detachLabelsExcept(keep)
     labelled.forEach { agent ->
@@ -421,8 +516,10 @@ private fun AgentDetails(
     agent: AgentSummary,
     live: Boolean,
     canSnooze: Boolean,
+    canClear: Boolean,
     onOpen: () -> Unit,
     onSnooze: () -> Unit,
+    onClear: () -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -448,6 +545,7 @@ private fun AgentDetails(
             ) { Text(stringResource(R.string.orbit_open_in_workbench)) }
             // Same as flinging the orb away.
             if (canSnooze) Button(onClick = onSnooze, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_snooze)) }
+            if (canClear) Button(onClick = onClear, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_clear)) }
             Button(onClick = onClose, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_close_details)) }
         }
     }
@@ -500,7 +598,7 @@ fun waitedText(resources: Resources, since: Long, now: Long): String {
 private fun waitingMinutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0L) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
 
 @Composable
-private fun OrbitToolbar(source: SnapshotSource, demo: Boolean, needsYou: Int, onDemoChange: (Boolean) -> Unit) {
+private fun OrbitToolbar(source: SnapshotSource, demo: Boolean, needsYou: Int, unloadedWorktrees: Int, onDemoChange: (Boolean) -> Unit) {
     Toolbar {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -518,6 +616,14 @@ private fun OrbitToolbar(source: SnapshotSource, demo: Boolean, needsYou: Int, o
                     stringResource(R.string.toolbar_needs_you, needsYou),
                     style = PicoTheme.typography.labelMedium,
                     color = PicoTheme.colorScheme.alert,
+                )
+            }
+            // The host has more workspaces than the headset loads; say so instead of hiding it.
+            if (unloadedWorktrees > 0) {
+                Text(
+                    stringResource(R.string.orbit_unloaded, unloadedWorktrees),
+                    style = PicoTheme.typography.labelMedium,
+                    color = PicoTheme.colorScheme.labelSecondary,
                 )
             }
             Spacer(Modifier.width(8.dp))

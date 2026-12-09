@@ -1,5 +1,9 @@
 # Orca Spatial：MR 交互与提醒优化 review
 
+> **落实情况（2026-12-09）**：第二轮实现了 P0-1、P0-2、P0-3、P1-1 和 B1–B3。第三轮实现了其余各项：P1-2（朝向用户所在一侧、随窗口缩放）、P1-3（淡出、失败红环）、P1-4（固定距离衰减、尊重 Orca 的 worktree 静音）、手柄震动、P2-1（卫星）、P2-3（清除和已读回写）和 B6（规模、`truncated`）。实现和验证见 [orca-spatial-design.md](orca-spatial-design.md) 第 4、7 节。下文保持评审时的原样，其中的行号指评审时的代码。
+>
+> 本文 P1-2 的风险判断"模拟器可能不上报视点"后来查明另有原因：SDK 6.3.4 只有注册了 `VolumeViewPointListener` 才会更新 `viewpoint` 状态，注册后模拟器能正常上报。
+
 只读评审，仓库未改动。Kotlin 路径省略前缀 `app/src/main/java/com/example/orcaspatial/p56f38d9d/`，`assets/` 和 `AndroidManifest.xml` 在 `app/src/main/` 下。项目 SDK 为 `spatialBom = 6.3.4`（`gradle/libs.versions.toml`）。
 
 **结论**：现在的星图是一张会动的状态图，能看、能点，但提醒只响一次，不知道你看没看见，星球也拿不起来。建议本轮做提醒阶梯（P0-1）、直接操作星球（P0-2）、工作台边缘浮条（P0-3）、核心环境光（P1-1），并修掉 B1–B3。

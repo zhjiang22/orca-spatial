@@ -104,4 +104,9 @@
     <string name="link_confirm_body">其他应用发来的链接要把工作台切换到：\n%1$s\n只有在你信任这个地址时才继续。</string>
     <string name="link_confirm_open">打开</string>
     <string name="link_confirm_cancel">取消</string>
+    <string name="orbit_drop_clear">松手：从列表清除</string>
+    <string name="orbit_clear">从列表清除</string>
+    <string name="orbit_hidden">%1$s · 另有 %2$d 个未显示</string>
+    <string name="orbit_unloaded">%1$d 个工作区未加载</string>
+    <string name="orbit_child_of">%1$s · 隶属于 %2$s</string>
 </resources>

@@ -3,6 +3,8 @@ package com.example.orcaspatial.p56f38d9d.data
 import android.os.SystemClock
 import android.util.Log
 import com.example.orcaspatial.p56f38d9d.core.AgentSnapshot
+import com.example.orcaspatial.p56f38d9d.core.AgentStatus
+import com.example.orcaspatial.p56f38d9d.core.AgentSummary
 import com.example.orcaspatial.p56f38d9d.core.AttentionAction
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.AttentionPolicy
@@ -51,6 +53,20 @@ data class FocusRequest(val worktreeId: String, val windowId: String?)
 /** Show a reminder in one Workbench window (null: the primary Workbench). */
 data class NudgeRequest(val windowId: String?, val nudge: AttentionAction.Nudge)
 
+/**
+ * A command for the Orca Web page of one Workbench: the one whose server the headset follows.
+ * Only pane keys (and a host timestamp) cross into the page.
+ */
+data class WorkbenchCommand(
+    val sourceId: String,
+    val action: Action,
+    val paneKeys: List<String>,
+    /** For [Action.MARK_READ]: mark read up to this host time (0: up to now). */
+    val upToTimestamp: Long = 0L,
+) {
+    enum class Action { CLEAR, MARK_READ }
+}
+
 /** What opening an agent from the spatial chrome did. */
 enum class OpenResult {
     /** Its worktree was selected in a Workbench showing Orca Web. */
@@ -71,6 +87,10 @@ enum class OpenResult {
  */
 object AgentHub {
     private const val TAG = "OrcaAgentHub"
+    /** How long an agent cleared here stays hidden while Orca has not confirmed the clear. */
+    private const val CLEAR_GRACE_MILLIS = 15_000L
+    /** Statuses Orca's "Clear" accepts and "read" applies to: the turn is over. */
+    private val FINISHED = setOf(AgentStatus.DONE, AgentStatus.FAILED, AgentStatus.INTERRUPTED, AgentStatus.UNCONFIRMED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val liveSnapshot = MutableStateFlow(AgentSnapshot.EMPTY)
@@ -102,6 +122,13 @@ object AgentHub {
     private val focusRequests = MutableSharedFlow<FocusRequest>(extraBufferCapacity = 8)
     val focus: SharedFlow<FocusRequest> = focusRequests.asSharedFlow()
 
+    private val commandFlow = MutableSharedFlow<WorkbenchCommand>(extraBufferCapacity = 8)
+    /**
+     * Clear / mark-read commands for the owning Workbench's Orca Web. Sent only for something the
+     * user did (a gesture, a button, an accessibility action): they change the user's Orca.
+     */
+    val commands: SharedFlow<WorkbenchCommand> = commandFlow.asSharedFlow()
+
     private val selectRequests = MutableSharedFlow<String>(extraBufferCapacity = 8)
     /** Agents the Agent Orbit should select (opened from the rail or a reminder without Orca Web). */
     val select: SharedFlow<String> = selectRequests.asSharedFlow()
@@ -118,6 +145,17 @@ object AgentHub {
     /** Last snapshot of every Workbench bridge, keyed by its source id; [owner] feeds the UI. */
     private val sourceSnapshots = LinkedHashMap<String, AgentSnapshot>()
     private var owner: String? = null
+
+    /** What [publish] last received, before agents cleared here were hidden. */
+    private var unfiltered: AgentSnapshot = AgentSnapshot.EMPTY
+    /**
+     * Live agents cleared here, as they looked then: hidden until Orca confirms the clear (they
+     * leave its list), they change (a new turn), or the grace period ends.
+     */
+    private val pendingClears = HashMap<String, PendingClear>()
+    private class PendingClear(val at: Long, val status: AgentStatus, val since: Long)
+    /** Sample agents cleared in preview mode: hidden until their scripted status changes. */
+    private val demoCleared = HashMap<String, AgentStatus>()
 
     private val workbenches = LinkedHashMap<String, WorkbenchPresence>()
     /** Workbench ids, most recently focused last. */
@@ -144,6 +182,14 @@ object AgentHub {
                 Log.w(TAG, "Bridge reported: ${message.message}")
                 linkState.value = LiveLinkState.Degraded(message.message)
             }
+            is BridgeMessage.Command -> if (mine) {
+                Log.i(TAG, "Command ${message.method}: " + if (message.ok) "ok" else "failed (${message.code ?: "no code"})")
+                if (!message.ok && message.method == "agentActivity.clear" && pendingClears.isNotEmpty()) {
+                    // Orca refused: show the agent again.
+                    pendingClears.clear()
+                    if (!demoEnabled.value) publish(liveSnapshot.value)
+                }
+            }
             is BridgeMessage.Snapshot -> {
                 sourceSnapshots[sourceId] = message.snapshot
                 when (owner) {
@@ -167,6 +213,7 @@ object AgentHub {
             // Nothing live any more: say so instead of showing the last server's agents as live.
             tracker.reset()
             policy.reset()
+            pendingClears.clear()
             liveSnapshot.value = AgentSnapshot.EMPTY
             linkState.value = LiveLinkState.Offline
             if (!demoEnabled.value) publish(AgentSnapshot.EMPTY)
@@ -178,6 +225,7 @@ object AgentHub {
         owner = sourceId
         tracker.reset()
         policy.reset()
+        pendingClears.clear()
         applyLive(sourceSnapshots.getValue(sourceId))
     }
 
@@ -195,6 +243,8 @@ object AgentHub {
     fun setDemo(enabled: Boolean) {
         if (demoEnabled.value == enabled) return
         demoEnabled.value = enabled
+        // A new preview starts with every sample agent (some never change status by themselves).
+        demoCleared.clear()
         demoJob?.cancel()
         if (enabled) {
             val started = SystemClock.elapsedRealtime()
@@ -274,6 +324,7 @@ object AgentHub {
      */
     fun open(agentId: String, fromWindow: String? = null): OpenResult {
         acknowledge(agentId)
+        markRead(agentId)
         val shown = shownSnapshot.value
         val agent = shown.agents.firstOrNull { it.id == agentId } ?: return OpenResult.UNKNOWN
         val worktree = agent.worktreeId
@@ -286,11 +337,83 @@ object AgentHub {
         return OpenResult.SHOWN_IN_ORBIT
     }
 
+    /** Whether an agent can be cleared from Orca's list here: finished, and live (or sample data). */
+    fun canClear(agent: AgentSummary): Boolean = when (shownSnapshot.value.source) {
+        SnapshotSource.LIVE -> agent.clearable && owner != null
+        SnapshotSource.DEMO -> agent.status in FINISHED
+        SnapshotSource.NONE -> false
+    }
+
+    /**
+     * Clears a finished agent from Orca's Agents list, like Orca's own "Clear". It changes the
+     * user's Orca on every device, so only a gesture, button or accessibility action calls it.
+     * The orb leaves at once; in preview mode the sample agent is hidden locally instead.
+     */
+    fun clear(agentId: String): Boolean {
+        val shown = unfiltered
+        val agent = shown.agents.firstOrNull { it.id == agentId } ?: return false
+        if (!canClear(agent)) return false
+        when (shown.source) {
+            SnapshotSource.LIVE -> {
+                val source = owner ?: return false
+                pendingClears[agentId] = PendingClear(System.currentTimeMillis(), agent.status, agent.stateSince)
+                commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.CLEAR, listOf(agentId)))
+                // Orca may never answer (say the page reloads meanwhile): show it again when the grace ends.
+                scope.launch {
+                    delay(CLEAR_GRACE_MILLIS + 50)
+                    if (!demoEnabled.value && pendingClears.isNotEmpty()) publish(liveSnapshot.value)
+                }
+            }
+            SnapshotSource.DEMO -> demoCleared[agentId] = agent.status
+            SnapshotSource.NONE -> return false
+        }
+        Log.i(TAG, "Clear requested (${shown.source.name.lowercase()})")
+        publish(shown)
+        return true
+    }
+
+    /**
+     * The user looked at a finished agent here (selected or opened it): mark that turn read in
+     * Orca too, so the desktop stops showing it as new. Live data only.
+     */
+    fun markRead(agentId: String) {
+        val shown = shownSnapshot.value
+        if (shown.source != SnapshotSource.LIVE) return
+        val agent = shown.agents.firstOrNull { it.id == agentId } ?: return
+        if (!agent.unread || agent.status !in FINISHED) return
+        val source = owner ?: return
+        // Up to the turn the headset showed: a newer turn that arrived meanwhile stays unread.
+        commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.MARK_READ, listOf(agentId), agent.stateSince))
+        Log.i(TAG, "Mark read requested")
+    }
+
     private fun publish(snapshot: AgentSnapshot) {
-        shownSnapshot.value = snapshot
+        unfiltered = snapshot
         val now = System.currentTimeMillis()
-        dispatch(policy.onSnapshot(snapshot, tracker.observe(snapshot, now), now, quietMode.value))
+        val visible = hideCleared(snapshot, now)
+        shownSnapshot.value = visible
+        // News is judged on everything the source sent: an agent hidden for a moment (a clear in
+        // flight) is not "new" when it shows again.
+        dispatch(policy.onSnapshot(visible, tracker.observe(snapshot, now), now, quietMode.value))
         refreshAttention()
+    }
+
+    /** Hides agents cleared here until Orca confirms it (or, for samples, their status changes). */
+    private fun hideCleared(snapshot: AgentSnapshot, now: Long): AgentSnapshot {
+        val hidden: Set<String> = if (snapshot.source == SnapshotSource.DEMO) {
+            val byId = snapshot.agents.associateBy { it.id }
+            demoCleared.entries.removeAll { (id, status) -> byId[id]?.status != status }
+            demoCleared.keys
+        } else {
+            val byId = snapshot.agents.associateBy { it.id }
+            pendingClears.entries.removeAll { (id, clear) ->
+                val agent = byId[id]
+                agent == null || now - clear.at > CLEAR_GRACE_MILLIS ||
+                    agent.status != clear.status || agent.stateSince != clear.since
+            }
+            pendingClears.keys
+        }
+        return if (hidden.isEmpty()) snapshot else snapshot.copy(agents = snapshot.agents.filter { it.id !in hidden })
     }
 
     private fun dispatch(actions: List<AttentionAction>) {

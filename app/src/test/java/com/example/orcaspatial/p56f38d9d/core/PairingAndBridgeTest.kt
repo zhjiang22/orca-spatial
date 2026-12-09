@@ -171,6 +171,74 @@ class BridgeProtocolTest {
     }
 
     @Test
+    fun outcomesTellFailedFromDoneWithoutAVerdict() {
+        fun state(json: String) = BridgeProtocol.statusFromState(JSONObject(json))
+        assertEquals(AgentStatus.FAILED, state("""{"state":"done","outcome":"failure"}"""))
+        assertEquals(AgentStatus.FAILED, state("""{"state":"done","outcome":"interruption"}"""))
+        assertEquals(AgentStatus.INTERRUPTED, state("""{"state":"done","outcome":"cancellation"}"""))
+        assertEquals(AgentStatus.INTERRUPTED, state("""{"state":"done","outcome":"superseded"}"""))
+        assertEquals(AgentStatus.UNCONFIRMED, state("""{"state":"done","outcome":"unconfirmed"}"""))
+        assertEquals(AgentStatus.DONE, state("""{"state":"done","outcome":"success"}"""))
+        assertEquals("a failed lead outranks workers keeping the row live", AgentStatus.FAILED, state("""{"state":"working","outcome":"failure"}"""))
+        assertEquals(AgentStatus.FAILED, state("""{"state":"waiting","outcome":"interruption"}"""))
+        assertEquals("a stop only shows once the row is done", AgentStatus.WORKING, state("""{"state":"working","outcome":"cancellation"}"""))
+        assertEquals(AgentStatus.BLOCKED, state("""{"state":"blocked","outcome":"unconfirmed"}"""))
+    }
+
+    @Test
+    fun withoutAVerdictMarksDecideUnreadAndCleared() {
+        val s = snapshot(
+            """{"type":"orca-spatial/snapshot","v":1,"worktrees":[{"worktreeId":"w","muted":true,"agents":[
+               {"paneKey":"new","state":"done","stateStartedAt":2000,"readAt":1000},
+               {"paneKey":"read","state":"done","stateStartedAt":2000,"readAt":2000},
+               {"paneKey":"cleared","state":"done","stateStartedAt":2000,"clearedAt":2500},
+               {"paneKey":"again","state":"waiting","stateStartedAt":3000,"clearedAt":2500},
+               {"paneKey":"busy","state":"working","stateStartedAt":2000}]}]}""",
+        )
+        val byId = s.agents.associateBy { it.id }
+        assertTrue("cleared and nothing new since: off the list", "cleared" !in byId)
+        assertTrue("a newer state after a clear shows again", "again" in byId)
+        assertTrue(byId.getValue("new").unread)
+        assertFalse(byId.getValue("read").unread)
+        assertTrue("a waiting state counts as unread too", byId.getValue("again").unread)
+        assertFalse("a live turn is not unread", byId.getValue("busy").unread)
+        assertTrue("finished turns can be cleared", byId.getValue("new").clearable)
+        assertFalse(byId.getValue("busy").clearable)
+        assertFalse(byId.getValue("again").clearable)
+        assertTrue("the worktree mute applies to its agents", s.agents.all { it.muted })
+    }
+
+    @Test
+    fun theVerdictsClearableFlagAndTruncationAreForwarded() {
+        val s = snapshot(
+            """{"type":"orca-spatial/snapshot","v":1,"totalCount":260,"truncated":true,"worktrees":[
+               {"worktreeId":"w1","agents":[{"paneKey":"a","state":"done",
+                 "activity":{"listed":true,"status":"done","unread":true,"clearable":true}}]},
+               {"worktreeId":"w2","agents":[{"paneKey":"b","state":"done",
+                 "activity":{"listed":true,"status":"done","unread":false}}]}]}""",
+        )
+        assertEquals(258, s.unloadedWorktrees)
+        val byId = s.agents.associateBy { it.id }
+        assertTrue(byId.getValue("a").clearable)
+        assertFalse("without the host's word, a verdict row is not clearable", byId.getValue("b").clearable)
+        assertFalse(byId.getValue("a").muted)
+        val complete = snapshot("""{"type":"orca-spatial/snapshot","v":1,"totalCount":2,"truncated":false,"worktrees":[]}""")
+        assertEquals(0, complete.unloadedWorktrees)
+    }
+
+    @Test
+    fun commandResultsCarryNoKeys() {
+        assertEquals(
+            BridgeMessage.Command("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"),
+            BridgeProtocol.parse("""{"type":"orca-spatial/command","v":1,"method":"agentActivity.clear","ok":false,"code":"agent_activity_not_clearable"}""", now),
+        )
+        assertEquals(
+            BridgeMessage.Command("agentActivity.setRead", ok = true, code = null),
+            BridgeProtocol.parse("""{"type":"orca-spatial/command","v":1,"method":"agentActivity.setRead","ok":true,"code":null}""", now),
+        )
+    }
+
+    @Test
     fun otherMessagesAndGarbage() {
         assertEquals(BridgeMessage.Hello, BridgeProtocol.parse("""{"type":"orca-spatial/hello","v":1}""", now))
         assertEquals(BridgeMessage.Failure("not paired"), BridgeProtocol.parse("""{"type":"orca-spatial/error","v":1,"message":"not paired"}""", now))

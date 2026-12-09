@@ -52,6 +52,37 @@ class AttentionPolicyTest {
     }
 
     @Test
+    fun aMutedWorktreeKeepsItsVisualsButNeverSoundsOrPopsUp() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING).copy(muted = true))
+        val actions = rig.snapshot(1_000, agent("a", AgentStatus.PERMISSION).copy(muted = true))
+        assertEquals(listOf(Flash(mapOf("a" to AttentionCue.NEEDS_YOU))), actions)
+        val later = rig.run(1_000, 1_000 + 20 * 60_000)
+        assertTrue("no pop-up and no reminder for a muted worktree", later.isEmpty())
+        val item = rig.policy.item("a")!!
+        assertTrue(item.muted)
+        assertTrue("ripples and the waiting clock still escalate", item.escalated)
+    }
+
+    @Test
+    fun inAMixedBatchOnlyUnmutedAgentsChime() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING).copy(muted = true), agent("b", AgentStatus.WORKING))
+        val actions = rig.snapshot(1_000, agent("a", AgentStatus.WAITING).copy(muted = true), agent("b", AgentStatus.WAITING))
+        assertEquals(
+            listOf(
+                Flash(mapOf("a" to AttentionCue.NEEDS_YOU, "b" to AttentionCue.NEEDS_YOU)),
+                Chime(AttentionCue.NEEDS_YOU, "b", 1, 1f, reminder = false),
+            ),
+            actions,
+        )
+        // A muted agent that finishes flashes green but stays silent.
+        rig.snapshot(2_000, agent("a", AgentStatus.WORKING).copy(muted = true), agent("b", AgentStatus.WAITING))
+        val done = rig.snapshot(10_000, agent("a", AgentStatus.DONE).copy(muted = true), agent("b", AgentStatus.WAITING))
+        assertEquals(listOf(Flash(mapOf("a" to AttentionCue.FINISHED))), done)
+    }
+
+    @Test
     fun agentsAlreadyWaitingAtConnectJoinQuietlyAndNeverEscalate() {
         val rig = Rig()
         assertTrue(rig.snapshot(0, agent("a", AgentStatus.WAITING)).isEmpty())

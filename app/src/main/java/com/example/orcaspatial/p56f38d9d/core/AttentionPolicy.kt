@@ -51,6 +51,8 @@ data class AttentionItem(
     val acknowledged: Boolean,
     /** End of a "remind me later" in epoch millis, or 0. */
     val snoozedUntil: Long,
+    /** Its worktree's notifications are muted in Orca: visuals only, no sound, no pop-up. */
+    val muted: Boolean = false,
 ) {
     val snoozed: Boolean get() = snoozedUntil > 0L
 
@@ -90,8 +92,8 @@ sealed interface AttentionAction {
  * - INSIST (after [AttentionConfig.insistAfterMillis]): a softer chime, at most
  *   [AttentionConfig.maxReminderChimes] times, again only if the orbit has not been looked at.
  *
- * Quiet mode keeps every visual and drops sounds and pop-ups. Pure Kotlin with an injected clock,
- * so every rule is unit tested.
+ * Quiet mode keeps every visual and drops sounds and pop-ups; so does a worktree muted in Orca, for
+ * its own agents only. Pure Kotlin with an injected clock, so every rule is unit tested.
  */
 class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
     private class Entry(var item: AttentionItem, var askedAt: Long) {
@@ -143,6 +145,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                         seen = false,
                         acknowledged = false,
                         snoozedUntil = 0L,
+                        muted = agent.muted,
                     ),
                     askedAt = now,
                 )
@@ -153,10 +156,12 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                     workspace = agent.workspace,
                     worktreeId = agent.worktreeId,
                     since = sinceOf(agent, now, fallback = entry.item.since),
+                    muted = agent.muted,
                 )
             }
         }
-        return batch(events.associate { it.agentId to it.cue }, now, quiet)
+        val muted = snapshot.agents.filter { it.muted }.mapTo(HashSet()) { it.id }
+        return batch(events.associate { it.agentId to it.cue }, now, quiet, muted)
     }
 
     /** Advances the clocks: seen detection, escalation and snooze expiry. Call about once a second. */
@@ -185,7 +190,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                 if (item.level == AttentionLevel.NOTICE && age >= config.nudgeAfterMillis) {
                     item = item.copy(level = AttentionLevel.NUDGE)
                 }
-                if (item.level >= AttentionLevel.NUDGE && !entry.nudged && !item.seen && !quiet) {
+                if (item.level >= AttentionLevel.NUDGE && !entry.nudged && !item.seen && !quiet && !item.muted) {
                     entry.nudged = true
                     actions += AttentionAction.Nudge(item.agentId, item.title, item.since)
                 }
@@ -194,7 +199,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                 }
                 val reminderDue = entry.reminders < config.maxReminderChimes &&
                     (entry.reminders == 0 || now - entry.lastReminderAt >= config.insistRepeatMillis)
-                if (item.level == AttentionLevel.INSIST && reminderDue && !item.seen && !quiet && chimeAllowed(now)) {
+                if (item.level == AttentionLevel.INSIST && reminderDue && !item.seen && !quiet && !item.muted && chimeAllowed(now)) {
                     entry.reminders++
                     entry.lastReminderAt = now
                     lastChimeAt = now
@@ -203,7 +208,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
             }
             entry.item = item
         }
-        actions += batch(askedAgain, now, quiet)
+        actions += batch(askedAgain, now, quiet, askedAgain.keys.filterTo(HashSet()) { entries[it]?.item?.muted == true })
         return actions
     }
 
@@ -221,13 +226,17 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
         return true
     }
 
-    /** Every change in one batch flashes; the batch makes at most one sound. */
-    private fun batch(cues: Map<String, AttentionCue>, now: Long, quiet: Boolean): List<AttentionAction> {
+    /**
+     * Every change in one batch flashes; the batch makes at most one sound, and only agents whose
+     * worktree is not [muted] can make it.
+     */
+    private fun batch(cues: Map<String, AttentionCue>, now: Long, quiet: Boolean, muted: Set<String>): List<AttentionAction> {
         if (cues.isEmpty()) return emptyList()
         val actions = mutableListOf<AttentionAction>(AttentionAction.Flash(cues))
-        if (quiet || !chimeAllowed(now)) return actions
-        val top = cues.values.minBy(::priority)
-        val sharing = cues.filterValues { it == top }.keys
+        val audible = cues.filterKeys { it !in muted }
+        if (quiet || audible.isEmpty() || !chimeAllowed(now)) return actions
+        val top = audible.values.minBy(::priority)
+        val sharing = audible.filterValues { it == top }.keys
         lastChimeAt = now
         actions += AttentionAction.Chime(top, sharing.singleOrNull(), sharing.size, volume = 1f, reminder = false)
         return actions
