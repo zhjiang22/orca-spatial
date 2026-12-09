@@ -99,6 +99,7 @@
     <string name="nudge_description">Waiting %1$s</string>
     <string name="nudge_action">View</string>
     <string name="nudge_message_many">%1$d agents are waiting on you</string>
+    <string name="sample_label">Sample · %1$s</string>
     <string name="toolbar_alerts">Sound and pop-up reminders</string>
     <string name="toolbar_quiet">Quiet</string>
     <string name="link_confirm_title">Open another Orca?</string>

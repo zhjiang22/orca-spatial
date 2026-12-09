@@ -49,7 +49,7 @@ pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device emulator
 pico-cli app launch com.example.orcaspatial.p56f38d9d --device emulator-5554
 ```
 
-没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。
+没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。配对后第一份实时数据到达时示例会自动关闭（之后仍可在星图工具栏再打开）；示例开着时，工作台上的状态文字、浮条和通知条都带"示例"标记。
 
 ## 端到端测试（不会影响你真实的 Orca）
 

@@ -50,8 +50,11 @@ data class WorkbenchPresence(
 /** Select a worktree in Orca Web in one Workbench window (null: the primary Workbench). */
 data class FocusRequest(val worktreeId: String, val windowId: String?)
 
-/** Show a reminder in one Workbench window (null: the primary Workbench). */
-data class NudgeRequest(val windowId: String?, val nudge: AttentionAction.Nudge)
+/**
+ * Show a reminder in one Workbench window (null: the primary Workbench). [sample]: it is about
+ * sample agents (preview mode), and the Workbench must say so.
+ */
+data class NudgeRequest(val windowId: String?, val nudge: AttentionAction.Nudge, val sample: Boolean = false)
 
 /**
  * A command for the Orca Web page of one Workbench: the one whose server the headset follows.
@@ -226,6 +229,13 @@ object AgentHub {
         tracker.reset()
         policy.reset()
         pendingClears.clear()
+        // Live data takes over from a preview (say one started on the connect page before
+        // pairing): sample agents must never stand in for the real ones. The user can still turn
+        // them on again from the Agent Orbit's toolbar.
+        if (demoEnabled.value) {
+            stopDemo()
+            Log.i(TAG, "Sample agents off: live data took over")
+        }
         applyLive(sourceSnapshots.getValue(sourceId))
     }
 
@@ -240,25 +250,41 @@ object AgentHub {
         if (linkState.value is LiveLinkState.Offline) linkState.value = LiveLinkState.AwaitingPairing
     }
 
+    /**
+     * Sample agents on or off, as the user chose. A live source that takes over later ends the
+     * preview ([adopt]); without one, it stays on until the user turns it off.
+     */
     fun setDemo(enabled: Boolean) {
         if (demoEnabled.value == enabled) return
-        demoEnabled.value = enabled
+        if (enabled) {
+            startDemo()
+        } else {
+            stopDemo()
+            publish(liveSnapshot.value)
+        }
+    }
+
+    private fun startDemo() {
+        demoEnabled.value = true
         // A new preview starts with every sample agent (some never change status by themselves).
         demoCleared.clear()
         demoJob?.cancel()
-        if (enabled) {
-            val started = SystemClock.elapsedRealtime()
-            demoJob = scope.launch {
-                while (isActive) {
-                    val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
-                    publish(DemoAgents.snapshotAt(elapsed, System.currentTimeMillis()))
-                    delay(1000)
-                }
+        val started = SystemClock.elapsedRealtime()
+        demoJob = scope.launch {
+            while (isActive) {
+                val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
+                publish(DemoAgents.snapshotAt(elapsed, System.currentTimeMillis()))
+                delay(1000)
             }
-        } else {
-            demoJob = null
-            publish(liveSnapshot.value)
         }
+    }
+
+    /** Stops the sample feed; the caller publishes what to show instead. */
+    private fun stopDemo() {
+        demoEnabled.value = false
+        demoCleared.clear()
+        demoJob?.cancel()
+        demoJob = null
     }
 
     fun setQuiet(enabled: Boolean) {
@@ -427,7 +453,9 @@ object AgentHub {
                     "nudge x${action.count} in ${if (preferredWorkbench(connectedOnly = false) == null) "primary" else "workbench in use"}"
             })
             if (action is AttentionAction.Nudge) {
-                nudgeFlow.tryEmit(NudgeRequest(preferredWorkbench(connectedOnly = false), action))
+                // The ladder runs on what is shown; in preview mode that is sample agents.
+                val sample = shownSnapshot.value.source == SnapshotSource.DEMO
+                nudgeFlow.tryEmit(NudgeRequest(preferredWorkbench(connectedOnly = false), action, sample))
             } else {
                 actionFlow.tryEmit(action)
             }
