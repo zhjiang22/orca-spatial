@@ -1,6 +1,7 @@
 package com.example.orcaspatial.p56f38d9d.core
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /** Linear RGB in 0..1, independent of any rendering API so it can be unit tested. */
@@ -46,6 +47,26 @@ data class OrbStyle(
 
 object OrbVisuals {
     const val BASE_RADIUS_METERS = 0.028f
+    /** How far above its orb's centre a floating label sits (scene meters, lowest tier). */
+    const val LABEL_RISE_METERS = BASE_RADIUS_METERS * 2.6f
+    /** A label centre this close to the core, as the user sees it (scene meters), sits over the core. */
+    const val LABEL_CORE_HALF_WIDTH = 0.09f
+    const val LABEL_CORE_HALF_HEIGHT = 0.07f
+
+    /**
+     * Whether an orb shows its floating label even where the label would sit over the Orca core
+     * ([labelCoversCore]); other labels hide there until their orb moves on. Parked orbs never pass
+     * the core. A selected orb holds still, so its label would stay hidden until the user deselects
+     * it, although they picked that orb to read it.
+     */
+    fun labelAlwaysShown(parked: Boolean, selected: Boolean): Boolean = parked || selected
+
+    /**
+     * Whether the label of an orb centred [across] the user's view from the core (sideways) and at
+     * [height] (scene meters, the core at the origin) would sit over the core.
+     */
+    fun labelCoversCore(across: Float, height: Float): Boolean =
+        abs(across) < LABEL_CORE_HALF_WIDTH && abs(height + LABEL_RISE_METERS) < LABEL_CORE_HALF_HEIGHT
 
     fun moodOf(status: AgentStatus): OrbMood = when (status) {
         AgentStatus.WAITING, AgentStatus.BLOCKED, AgentStatus.PERMISSION -> OrbMood.NEEDS_YOU
