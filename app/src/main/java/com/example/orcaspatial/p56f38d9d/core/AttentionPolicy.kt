@@ -10,7 +10,7 @@ import kotlin.math.min
 enum class AttentionLevel {
     /** Present but not asking: already waiting when we connected, acknowledged, or snoozed. */
     QUIET,
-    /** Just started needing the user: one flash and one chime. */
+    /** Just started needing the user: one flash, and one chime unless the agent cued just before. */
     NOTICE,
     /** Unhandled for a while: ripples around the orb and one reminder in the Workbench in use. */
     NUDGE,
@@ -33,6 +33,13 @@ data class AttentionConfig(
     /** Orca's state clocks this far ahead of ours, or older than [maxHostAgeMillis], are ignored. */
     val hostClockSlackMillis: Long = 60_000L,
     val maxHostAgeMillis: Long = 7L * 24 * 60 * 60_000L,
+    /**
+     * A pop-up or reminder chime also stands for the agents whose own would come due within this
+     * long, so agents that started waiting close together share one pop-up and one chime a round.
+     * Zero merges only what is due in the same tick (or was held back by [minChimeGapMillis]).
+     * Keep it well below [nudgeAfterMillis], or an agent that only just asked would be folded in.
+     */
+    val mergeWindowMillis: Long = 30_000L,
 )
 
 /** One agent that needs the user, as the spatial chrome presents it. */
@@ -77,29 +84,42 @@ sealed interface AttentionAction {
         val reminder: Boolean,
     ) : AttentionAction
 
-    /** A one-off reminder in the Workbench the user is looking at. */
-    data class Nudge(val agentId: String, val title: String, val since: Long) : AttentionAction
+    /**
+     * A one-off reminder in the Workbench the user is looking at. It stands for [count] agents and
+     * names the one that has waited longest: [agentId], [title] and [since] are that agent's.
+     */
+    data class Nudge(val agentId: String, val title: String, val since: Long, val count: Int = 1) : AttentionAction
 }
 
 /**
  * The attention ladder. It turns snapshots, time and what the user does into flashes, chimes and
- * reminders that escalate gently, merge into one sound when several agents change at once, and
- * stop once the user has seen or handled the agent:
+ * reminders that escalate gently, merge when several agents ask at once, and stop once the user
+ * has seen or handled the agent:
  *
- * - NOTICE (at once): flash and chime.
- * - NUDGE (after [AttentionConfig.nudgeAfterMillis]): ripples, plus one pop-up in the Workbench
+ * - NOTICE (at once): flash and chime. Inside the agent's cue cooldown ([AttentionTracker]) it
+ *   only flashes, but the ladder still starts.
+ * - NUDGE (after [AttentionConfig.nudgeAfterMillis]): ripples, plus a pop-up in the Workbench
  *   unless the user has already looked at the orbit.
  * - INSIST (after [AttentionConfig.insistAfterMillis]): a softer chime, at most
- *   [AttentionConfig.maxReminderChimes] times, again only if the orbit has not been looked at.
+ *   [AttentionConfig.maxReminderChimes] times per agent, again only if the orbit has not been
+ *   looked at.
  *
- * Quiet mode keeps every visual and drops sounds and pop-ups; so does a worktree muted in Orca, for
- * its own agents only. Pure Kotlin with an injected clock, so every rule is unit tested.
+ * Nothing piles up: a snapshot makes at most one chime, chimes start at least
+ * [AttentionConfig.minChimeGapMillis] apart, and pop-ups and reminder chimes that come due together
+ * (within [AttentionConfig.mergeWindowMillis]) become one that stands for all of those agents, so a
+ * tick gives at most one pop-up and one reminder chime. Quiet mode keeps every visual and drops
+ * sounds and pop-ups; so does a worktree muted in Orca, for its own agents only. Pure Kotlin with
+ * an injected clock, so every rule is unit tested.
  */
 class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
     private class Entry(var item: AttentionItem, var askedAt: Long) {
         var reminders = 0
         var lastReminderAt = 0L
         var nudged = false
+
+        /** Still asking, not looked at and not muted: pop-ups and reminder chimes apply to it. */
+        val pesters: Boolean
+            get() = !item.acknowledged && !item.snoozed && item.level != AttentionLevel.QUIET && !item.seen && !item.muted
     }
 
     private val entries = LinkedHashMap<String, Entry>()
@@ -123,7 +143,8 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
 
     /**
      * Applies a snapshot. [events] are the transitions [AttentionTracker] found in it. A waiting
-     * agent without a NEEDS_YOU event (already waiting at connect, or a suppressed flap) joins
+     * agent with a NEEDS_YOU event starts the ladder at NOTICE, even inside its cue cooldown (it
+     * then flashes without a chime); one without an event (already waiting at connect) joins
      * quietly.
      */
     fun onSnapshot(snapshot: AgentSnapshot, events: List<AttentionEvent>, now: Long, quiet: Boolean): List<AttentionAction> {
@@ -160,14 +181,15 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                 )
             }
         }
-        val muted = snapshot.agents.filter { it.muted }.mapTo(HashSet()) { it.id }
-        return batch(events.associate { it.agentId to it.cue }, now, quiet, muted)
+        // Flash-only: worktrees muted in Orca, and agents that cued moments ago.
+        val silent = snapshot.agents.filter { it.muted }.mapTo(HashSet()) { it.id }
+        events.filter { it.inCooldown }.mapTo(silent) { it.agentId }
+        return batch(events.associate { it.agentId to it.cue }, now, quiet, silent)
     }
 
     /** Advances the clocks: seen detection, escalation and snooze expiry. Call about once a second. */
     fun tick(now: Long, quiet: Boolean, orbitInView: Boolean): List<AttentionAction> {
         orbitInViewSince = if (orbitInView) orbitInViewSince ?: now else null
-        val actions = mutableListOf<AttentionAction>()
         val askedAgain = LinkedHashMap<String, AttentionCue>()
         entries.values.forEach { entry ->
             var item = entry.item
@@ -190,23 +212,17 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                 if (item.level == AttentionLevel.NOTICE && age >= config.nudgeAfterMillis) {
                     item = item.copy(level = AttentionLevel.NUDGE)
                 }
-                if (item.level >= AttentionLevel.NUDGE && !entry.nudged && !item.seen && !quiet && !item.muted) {
-                    entry.nudged = true
-                    actions += AttentionAction.Nudge(item.agentId, item.title, item.since)
-                }
                 if (item.level == AttentionLevel.NUDGE && age >= config.insistAfterMillis) {
                     item = item.copy(level = AttentionLevel.INSIST)
                 }
-                val reminderDue = entry.reminders < config.maxReminderChimes &&
-                    (entry.reminders == 0 || now - entry.lastReminderAt >= config.insistRepeatMillis)
-                if (item.level == AttentionLevel.INSIST && reminderDue && !item.seen && !quiet && !item.muted && chimeAllowed(now)) {
-                    entry.reminders++
-                    entry.lastReminderAt = now
-                    lastChimeAt = now
-                    actions += AttentionAction.Chime(AttentionCue.NEEDS_YOU, item.agentId, 1, config.reminderVolume, reminder = true)
-                }
             }
             entry.item = item
+        }
+        val actions = mutableListOf<AttentionAction>()
+        if (!quiet) {
+            val pestering = entries.values.filter { it.pesters }
+            nudge(pestering, now)?.let { actions += it }
+            remind(pestering, now)?.let { actions += it }
         }
         actions += batch(askedAgain, now, quiet, askedAgain.keys.filterTo(HashSet()) { entries[it]?.item?.muted == true })
         return actions
@@ -227,13 +243,60 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
     }
 
     /**
-     * Every change in one batch flashes; the batch makes at most one sound, and only agents whose
-     * worktree is not [muted] can make it.
+     * One pop-up as soon as any agent's is due. It stands for every agent due now or within the
+     * merge window (each counts it as its one pop-up) and names the one that has waited longest.
      */
-    private fun batch(cues: Map<String, AttentionCue>, now: Long, quiet: Boolean, muted: Set<String>): List<AttentionAction> {
+    private fun nudge(pestering: List<Entry>, now: Long): AttentionAction.Nudge? {
+        val merged = dueTogether(pestering, now, ::nudgeDueAt)
+        if (merged.isEmpty()) return null
+        merged.forEach { it.nudged = true }
+        val first = merged.map { it.item }.minWith(compareBy<AttentionItem> { it.since }.thenBy { it.agentId })
+        return AttentionAction.Nudge(first.agentId, first.title, first.since, merged.size)
+    }
+
+    /**
+     * One soft chime as soon as any agent's reminder is due and a chime may start; reminders held
+     * back by the chime gap stay due and join the next one. It stands for every agent due now or
+     * within the merge window, and each counts it as one of its reminders.
+     */
+    private fun remind(pestering: List<Entry>, now: Long): AttentionAction.Chime? {
+        if (!chimeAllowed(now)) return null
+        val merged = dueTogether(pestering, now, ::reminderDueAt)
+        if (merged.isEmpty()) return null
+        merged.forEach {
+            it.reminders++
+            it.lastReminderAt = now
+        }
+        lastChimeAt = now
+        val single = merged.singleOrNull()?.item?.agentId
+        return AttentionAction.Chime(AttentionCue.NEEDS_YOU, single, merged.size, config.reminderVolume, reminder = true)
+    }
+
+    /** Nothing unless one of [pestering] is due now; then every one due by the end of the merge window. */
+    private fun dueTogether(pestering: List<Entry>, now: Long, dueAt: (Entry) -> Long?): List<Entry> {
+        if (pestering.none { entry -> dueAt(entry)?.let { it <= now } == true }) return emptyList()
+        val until = now + config.mergeWindowMillis
+        return pestering.filter { entry -> dueAt(entry)?.let { it <= until } == true }
+    }
+
+    /** When this agent's pop-up is due; null once it had it. */
+    private fun nudgeDueAt(entry: Entry): Long? = if (entry.nudged) null else entry.askedAt + config.nudgeAfterMillis
+
+    /** When this agent's next reminder chime is due; null once it had them all. */
+    private fun reminderDueAt(entry: Entry): Long? = when {
+        entry.reminders >= config.maxReminderChimes -> null
+        entry.reminders == 0 -> entry.askedAt + config.insistAfterMillis
+        else -> entry.lastReminderAt + config.insistRepeatMillis
+    }
+
+    /**
+     * Every change in one batch flashes; the batch makes at most one sound, and only agents not
+     * [silent] (worktree muted in Orca, or a cue inside the agent's cooldown) can make it.
+     */
+    private fun batch(cues: Map<String, AttentionCue>, now: Long, quiet: Boolean, silent: Set<String>): List<AttentionAction> {
         if (cues.isEmpty()) return emptyList()
         val actions = mutableListOf<AttentionAction>(AttentionAction.Flash(cues))
-        val audible = cues.filterKeys { it !in muted }
+        val audible = cues.filterKeys { it !in silent }
         if (quiet || audible.isEmpty() || !chimeAllowed(now)) return actions
         val top = audible.values.minBy(::priority)
         val sharing = audible.filterValues { it == top }.keys

@@ -98,6 +98,7 @@
     <string name="nudge_message">%1$s 在等你</string>
     <string name="nudge_description">已等 %1$s</string>
     <string name="nudge_action">查看</string>
+    <string name="nudge_message_many">%1$d 个智能体在等你</string>
     <string name="toolbar_alerts">提醒声音和弹窗</string>
     <string name="toolbar_quiet">免打扰</string>
     <string name="link_confirm_title">打开另一台 Orca？</string>

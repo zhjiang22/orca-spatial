@@ -206,14 +206,25 @@ class AttentionTrackerTest {
     }
 
     @Test
-    fun cooldownSuppressesFlapping() {
+    fun cooldownMarksFlappingInsteadOfDroppingIt() {
         val tracker = AttentionTracker(perAgentCooldownMillis = 10_000)
         tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WORKING), 0)
-        assertEquals(1, tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WAITING), 1_000).size)
+        assertEquals(
+            listOf(AttentionEvent("a", "T-a", AttentionCue.NEEDS_YOU)),
+            tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WAITING), 1_000),
+        )
         tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WORKING), 2_000)
-        assertTrue(tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WAITING), 3_000).isEmpty())
-        tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WORKING), 12_000)
-        assertEquals(1, tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.BLOCKED), 13_500).size)
+        // Waiting again 2 s later is still news (the ladder needs it), but inside the cooldown.
+        assertEquals(
+            listOf(AttentionEvent("a", "T-a", AttentionCue.NEEDS_YOU, inCooldown = true)),
+            tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WAITING), 3_000),
+        )
+        tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.WORKING), 11_000)
+        // The cooldown runs from the last cue outside it (1 s), not from the one it marked (3 s).
+        assertEquals(
+            listOf(AttentionEvent("a", "T-a", AttentionCue.NEEDS_YOU)),
+            tracker.observe(snap(SnapshotSource.LIVE, "a" to AgentStatus.BLOCKED), 11_500),
+        )
     }
 
     @Test
@@ -238,7 +249,7 @@ class DemoAgentsTest {
 
     @Test
     fun demoTimelineProducesCuesOverALoop() {
-        val tracker = AttentionTracker(perAgentCooldownMillis = 0)
+        val tracker = AttentionTracker()
         val cues = mutableListOf<AttentionCue>()
         for (second in 0..DemoAgents.LOOP_SECONDS) {
             cues += tracker.observe(DemoAgents.snapshotAt(second.toLong(), second * 1000L), second * 1000L).map { it.cue }

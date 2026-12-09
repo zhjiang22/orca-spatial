@@ -12,9 +12,9 @@ import org.junit.Test
 class AttentionPolicyTest {
     private val config = AttentionConfig()
 
-    /** Drives tracker + policy together, the way AgentHub does. */
+    /** Drives tracker + policy together, the way AgentHub does, with the production cue cooldown. */
     private class Rig(config: AttentionConfig = AttentionConfig()) {
-        val tracker = AttentionTracker(perAgentCooldownMillis = 0)
+        val tracker = AttentionTracker()
         val policy = AttentionPolicy(config)
 
         fun snapshot(now: Long, vararg agents: AgentSummary, quiet: Boolean = false): List<AttentionAction> {
@@ -25,11 +25,15 @@ class AttentionPolicyTest {
         fun tick(now: Long, quiet: Boolean = false, orbitInView: Boolean = false) = policy.tick(now, quiet, orbitInView)
 
         /** Ticks every second over (from, to], collecting everything the policy asked for. */
-        fun run(from: Long, to: Long, quiet: Boolean = false, orbitInView: Boolean = false): List<AttentionAction> {
-            val out = mutableListOf<AttentionAction>()
+        fun run(from: Long, to: Long, quiet: Boolean = false, orbitInView: Boolean = false): List<AttentionAction> =
+            runTimed(from, to, quiet, orbitInView).map { it.second }
+
+        /** Like [run], with the tick each action came from. */
+        fun runTimed(from: Long, to: Long, quiet: Boolean = false, orbitInView: Boolean = false): List<Pair<Long, AttentionAction>> {
+            val out = mutableListOf<Pair<Long, AttentionAction>>()
             var t = from + 1_000
             while (t <= to) {
-                out += tick(t, quiet, orbitInView)
+                tick(t, quiet, orbitInView).forEach { out += t to it }
                 t += 1_000
             }
             return out
@@ -38,6 +42,11 @@ class AttentionPolicyTest {
 
     private fun agent(id: String, status: AgentStatus, stateSince: Long = 0L) =
         AgentSummary(id, "Agent $id", status, workspace = "ws-$id", worktreeId = "wt-$id", stateSince = stateSince)
+
+    private fun agents(ids: List<String>, status: AgentStatus) = ids.map { agent(it, status) }.toTypedArray()
+
+    private fun reminder(agentId: String?, count: Int = 1) =
+        Chime(AttentionCue.NEEDS_YOU, agentId, count, config.reminderVolume, reminder = true)
 
     @Test
     fun aNewWaitingAgentFlashesAndChimesOnceFromItsOrb() {
@@ -92,6 +101,66 @@ class AttentionPolicyTest {
     }
 
     @Test
+    fun askingAgainInsideTheCooldownFlashesWithoutAChimeAndClimbsTheLadder() {
+        // The agent asks for permission, the user approves, and 8 s after the first request it asks
+        // for the next one - inside the 10 s cooldown. That used to stay silent and never escalate.
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING))
+        assertEquals(
+            listOf(Flash(mapOf("a" to AttentionCue.NEEDS_YOU)), Chime(AttentionCue.NEEDS_YOU, "a", 1, 1f, reminder = false)),
+            rig.snapshot(1_000, agent("a", AgentStatus.PERMISSION)),
+        )
+        assertTrue(rig.snapshot(4_000, agent("a", AgentStatus.WORKING)).isEmpty())
+        assertEquals(listOf(Flash(mapOf("a" to AttentionCue.NEEDS_YOU))), rig.snapshot(9_000, agent("a", AgentStatus.PERMISSION)))
+        val item = rig.policy.item("a")!!
+        assertEquals(AttentionLevel.NOTICE, item.level)
+        assertEquals(9_000L, item.since)
+        // The ladder runs from the second request: pop-up after 45 s, reminders after 3 and 6 min.
+        assertEquals(
+            listOf(54_000L to Nudge("a", "Agent a", 9_000), 189_000L to reminder("a"), 369_000L to reminder("a")),
+            rig.runTimed(9_000, 9_000 + 20 * 60_000),
+        )
+    }
+
+    @Test
+    fun failuresAndFinishesInsideTheCooldownFlashWithoutAChime() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING))
+        assertEquals(
+            listOf(Flash(mapOf("a" to AttentionCue.FINISHED)), Chime(AttentionCue.FINISHED, "a", 1, 1f, reminder = false)),
+            rig.snapshot(1_000, agent("a", AgentStatus.DONE)),
+        )
+        // Quick follow-up turns finish, then fail, within 10 s of that chime: ripples, no sound.
+        rig.snapshot(3_000, agent("a", AgentStatus.WORKING))
+        assertEquals(listOf(Flash(mapOf("a" to AttentionCue.FINISHED))), rig.snapshot(6_000, agent("a", AgentStatus.DONE)))
+        rig.snapshot(7_000, agent("a", AgentStatus.WORKING))
+        assertEquals(listOf(Flash(mapOf("a" to AttentionCue.FAILED))), rig.snapshot(9_000, agent("a", AgentStatus.FAILED)))
+        // The cooldown runs from that first chime, so once it is over the agent chimes again.
+        rig.snapshot(15_000, agent("a", AgentStatus.WORKING))
+        assertEquals(
+            listOf(Flash(mapOf("a" to AttentionCue.FAILED)), Chime(AttentionCue.FAILED, "a", 1, 1f, reminder = false)),
+            rig.snapshot(20_000, agent("a", AgentStatus.FAILED)),
+        )
+    }
+
+    @Test
+    fun anAgentInItsCooldownLeavesTheChimeToTheRestOfTheBatch() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING), agent("b", AgentStatus.WORKING))
+        rig.snapshot(1_000, agent("a", AgentStatus.PERMISSION), agent("b", AgentStatus.WORKING))
+        rig.snapshot(3_000, agent("a", AgentStatus.WORKING), agent("b", AgentStatus.WORKING))
+        assertEquals(
+            listOf(
+                Flash(mapOf("a" to AttentionCue.NEEDS_YOU, "b" to AttentionCue.NEEDS_YOU)),
+                Chime(AttentionCue.NEEDS_YOU, "b", 1, 1f, reminder = false),
+            ),
+            rig.snapshot(6_000, agent("a", AgentStatus.PERMISSION), agent("b", AgentStatus.WAITING)),
+        )
+        assertEquals(AttentionLevel.NOTICE, rig.policy.item("a")?.level)
+        assertEquals(AttentionLevel.NOTICE, rig.policy.item("b")?.level)
+    }
+
+    @Test
     fun theLadderNudgesOnceThenRemindsAtMostTwice() {
         val rig = Rig()
         rig.snapshot(0, agent("a", AgentStatus.WORKING))
@@ -112,6 +181,109 @@ class AttentionPolicyTest {
             assertEquals("a", it.agentId)
         }
         assertEquals(AttentionLevel.INSIST, rig.policy.item("a")?.level)
+    }
+
+    @Test
+    fun fiveAgentsAskingAtOnceGetOnePopUpAndTwoReminderChimes() {
+        // Same tick, so the result must not depend on the merge window. Before: five pop-ups at
+        // 46 s, then chimes at 181, 183, 185, 187, 189 s and again at 361-369 s.
+        for (window in listOf(0L, config.mergeWindowMillis)) {
+            val rig = Rig(config.copy(mergeWindowMillis = window))
+            val ids = listOf("a", "b", "c", "d", "e")
+            rig.snapshot(0, *agents(ids, AgentStatus.WORKING))
+            val first = rig.snapshot(1_000, *agents(ids, AgentStatus.PERMISSION))
+            assertEquals(Chime(AttentionCue.NEEDS_YOU, null, 5, 1f, reminder = false), first.filterIsInstance<Chime>().single())
+            assertEquals(
+                "merge window $window",
+                listOf(
+                    46_000L to Nudge("a", "Agent a", 1_000, count = 5),
+                    181_000L to reminder(null, count = 5),
+                    361_000L to reminder(null, count = 5),
+                ),
+                rig.runTimed(1_000, 1_000 + 20 * 60_000),
+            )
+        }
+    }
+
+    @Test
+    fun afterALongSleepOneTickGivesAtMostOnePopUpAndOneReminder() {
+        val rig = Rig()
+        val ids = listOf("a", "b", "c")
+        rig.snapshot(0, *agents(ids, AgentStatus.WORKING))
+        rig.snapshot(1_000, *agents(ids, AgentStatus.WAITING))
+        // The headset slept for two hours, so every step came due at once. This tick used to
+        // return [Nudge, Chime, Nudge, Nudge], followed by a chime every 2 s.
+        val wake = 1_000 + 2 * 60 * 60_000L
+        assertEquals(listOf(Nudge("a", "Agent a", 1_000, count = 3), reminder(null, count = 3)), rig.tick(wake))
+        assertEquals(
+            listOf(wake + config.insistRepeatMillis to reminder(null, count = 3)),
+            rig.runTimed(wake, wake + 20 * 60_000),
+        )
+    }
+
+    @Test
+    fun agentsThatStartWaitingSecondsApartShareThePopUpAndTheReminders() {
+        val rig = Rig()
+        // One second apart, e first: per agent that would be a pop-up a second for five seconds.
+        val order = listOf("e", "d", "c", "b", "a")
+        rig.snapshot(0, *agents(order, AgentStatus.WORKING))
+        order.indices.forEach { n ->
+            val statuses = order.mapIndexed { i, id -> agent(id, if (i <= n) AgentStatus.PERMISSION else AgentStatus.WORKING) }
+            rig.snapshot((n + 1) * 1_000L, *statuses.toTypedArray())
+        }
+        // The pop-up names the agent that has waited longest and opens it.
+        assertEquals(
+            listOf(
+                46_000L to Nudge("e", "Agent e", 1_000, count = 5),
+                181_000L to reminder(null, count = 5),
+                361_000L to reminder(null, count = 5),
+            ),
+            rig.runTimed(5_000, 20 * 60_000),
+        )
+    }
+
+    @Test
+    fun agentsThatStartWaitingAMinuteApartKeepTheirOwnPopUpsAndReminders() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING), agent("b", AgentStatus.WORKING))
+        rig.snapshot(1_000, agent("a", AgentStatus.WAITING), agent("b", AgentStatus.WORKING))
+        assertEquals(listOf(46_000L to Nudge("a", "Agent a", 1_000)), rig.runTimed(1_000, 60_000))
+        rig.snapshot(61_000, agent("a", AgentStatus.WAITING), agent("b", AgentStatus.WAITING))
+        assertEquals(
+            listOf(
+                106_000L to Nudge("b", "Agent b", 61_000),
+                181_000L to reminder("a"),
+                241_000L to reminder("b"),
+                361_000L to reminder("a"),
+                421_000L to reminder("b"),
+            ),
+            rig.runTimed(60_000, 20 * 60_000),
+        )
+    }
+
+    @Test
+    fun remindersHeldBackByTheChimeGapJoinTheNextChime() {
+        val rig = Rig()
+        rig.snapshot(0, *agents(listOf("a", "b", "c"), AgentStatus.WORKING))
+        rig.snapshot(1_000, agent("a", AgentStatus.WAITING), agent("b", AgentStatus.WAITING), agent("c", AgentStatus.WORKING))
+        rig.run(1_000, 180_000)
+        // Another agent chimes half a second before the reminders of a and b are due.
+        rig.snapshot(180_500, agent("a", AgentStatus.WAITING), agent("b", AgentStatus.WAITING), agent("c", AgentStatus.PERMISSION))
+        val chimes = rig.runTimed(180_000, 200_000).filter { it.second is Chime }
+        assertEquals(listOf(183_000L to reminder(null, count = 2)), chimes)
+    }
+
+    @Test
+    fun aMergedPopUpCountsOnlyAgentsStillAsking() {
+        val rig = Rig()
+        val muted = agent("b", AgentStatus.WORKING).copy(muted = true)
+        rig.snapshot(0, agent("a", AgentStatus.WORKING), muted, agent("c", AgentStatus.WORKING))
+        rig.snapshot(1_000, agent("a", AgentStatus.WAITING), muted.copy(status = AgentStatus.WAITING), agent("c", AgentStatus.WAITING))
+        rig.policy.acknowledge("c")
+        assertEquals(
+            listOf(46_000L to Nudge("a", "Agent a", 1_000), 181_000L to reminder("a"), 361_000L to reminder("a")),
+            rig.runTimed(1_000, 20 * 60_000),
+        )
     }
 
     @Test

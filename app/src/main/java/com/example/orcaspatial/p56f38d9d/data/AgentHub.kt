@@ -423,7 +423,8 @@ object AgentHub {
                 is AttentionAction.Flash -> "flash ${action.cues.values.groupingBy { it }.eachCount()}"
                 is AttentionAction.Chime -> "chime ${action.cue} x${action.count} " +
                     (if (action.agentId == null) "from core" else "from orb") + " volume=${action.volume} reminder=${action.reminder}"
-                is AttentionAction.Nudge -> "nudge in ${if (preferredWorkbench(connectedOnly = false) == null) "primary" else "workbench in use"}"
+                is AttentionAction.Nudge ->
+                    "nudge x${action.count} in ${if (preferredWorkbench(connectedOnly = false) == null) "primary" else "workbench in use"}"
             })
             if (action is AttentionAction.Nudge) {
                 nudgeFlow.tryEmit(NudgeRequest(preferredWorkbench(connectedOnly = false), action))
