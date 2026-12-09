@@ -12,6 +12,7 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionTracker
 import com.example.orcaspatial.p56f38d9d.core.BridgeMessage
 import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
 import com.example.orcaspatial.p56f38d9d.core.DemoAgents
+import com.example.orcaspatial.p56f38d9d.core.LinkHealth
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -148,6 +149,10 @@ object AgentHub {
     /** Last snapshot of every Workbench bridge, keyed by its source id; [owner] feeds the UI. */
     private val sourceSnapshots = LinkedHashMap<String, AgentSnapshot>()
     private var owner: String? = null
+    /** Whether each source's bridge still vouches for its last snapshot; see [checkLink]. */
+    private val linkHealth = LinkHealth()
+    /** Workspaces the owner's last snapshot left out at the agent cap (logged when it changes). */
+    private var cappedWorktrees = 0
 
     /** What [publish] last received, before agents cleared here were hidden. */
     private var unfiltered: AgentSnapshot = AgentSnapshot.EMPTY
@@ -171,6 +176,7 @@ object AgentHub {
                 delay(1_000)
                 dispatch(policy.tick(System.currentTimeMillis(), quietMode.value, orbitInView && orbitWindows.value > 0))
                 refreshAttention()
+                checkLink()
             }
         }
     }
@@ -178,12 +184,22 @@ object AgentHub {
     /** A message from the bridge of one Workbench WebView ([sourceId] is unique per WebView). */
     fun onBridgeMessage(sourceId: String, raw: String) {
         val mine = owner == null || owner == sourceId
+        val now = SystemClock.elapsedRealtime()
         when (val message = BridgeProtocol.parse(raw, System.currentTimeMillis())) {
             null -> Log.w(TAG, "Ignored an unrecognized bridge message")
             BridgeMessage.Hello -> if (mine && linkState.value !is LiveLinkState.Live) linkState.value = LiveLinkState.AwaitingPairing
-            is BridgeMessage.Failure -> if (mine) {
-                Log.w(TAG, "Bridge reported: ${message.message}")
-                linkState.value = LiveLinkState.Degraded(message.message)
+            // A read with nothing new: the source's last snapshot is still current.
+            BridgeMessage.Heartbeat -> if (sourceId in sourceSnapshots) {
+                linkHealth.onAlive(sourceId, now)
+                if (owner == sourceId) checkLink(now)
+            }
+            is BridgeMessage.Failure -> {
+                if (sourceId in sourceSnapshots) linkHealth.onFailure(sourceId, message.code)
+                if (mine) {
+                    // The error code only: the page's error text never reaches the log.
+                    Log.w(TAG, "Bridge error: ${message.code}")
+                    linkState.value = LiveLinkState.Degraded(message.code)
+                }
             }
             is BridgeMessage.Command -> if (mine) {
                 Log.i(TAG, "Command ${message.method}: " + if (message.ok) "ok" else "failed (${message.code ?: "no code"})")
@@ -195,13 +211,46 @@ object AgentHub {
             }
             is BridgeMessage.Snapshot -> {
                 sourceSnapshots[sourceId] = message.snapshot
+                linkHealth.onAlive(sourceId, now)
                 when (owner) {
                     null -> adopt(sourceId)
                     sourceId -> applyLive(message.snapshot)
                     else -> Unit
                 }
+                if (owner == sourceId && message.cappedWorktrees != cappedWorktrees) {
+                    cappedWorktrees = message.cappedWorktrees
+                    // Counts only. Those workspaces show in the "not loaded" count.
+                    if (cappedWorktrees > 0) {
+                        Log.w(TAG, "Agent cap reached: ${message.snapshot.agents.size} agents shown, $cappedWorktrees workspaces left out")
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * Keeps the owner's link state honest, by the rules in [LinkHealth]: degraded while its bridge
+     * reports errors or has been silent too long, live again once it reads successfully. Runs on
+     * the 1 s clock and whenever the owner's bridge speaks.
+     */
+    private fun checkLink(now: Long = SystemClock.elapsedRealtime()) {
+        linkHealth.retain(sourceSnapshots.keys)
+        val source = owner ?: return
+        val current = linkState.value
+        // Offline and "waiting for pairing" say nothing about the freshness of a snapshot.
+        if (current !is LiveLinkState.Live && current !is LiveLinkState.Degraded) return
+        val next = when (val verdict = linkHealth.verdict(source, now)) {
+            LinkHealth.Verdict.Live -> LiveLinkState.Live(liveSnapshot.value.agents.size)
+            is LinkHealth.Verdict.Failed -> LiveLinkState.Degraded(verdict.code)
+            LinkHealth.Verdict.Stale -> LiveLinkState.Degraded(LinkHealth.STALE)
+        }
+        if (next == current) return
+        if (next is LiveLinkState.Live) {
+            Log.i(TAG, "Link live again")
+        } else if (current is LiveLinkState.Live) {
+            Log.w(TAG, "Link degraded: ${(next as LiveLinkState.Degraded).message}")
+        }
+        linkState.value = next
     }
 
     /** A Workbench WebView stopped feeding status (closed, switched server, crashed or failed). */

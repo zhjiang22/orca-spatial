@@ -217,7 +217,7 @@ class BridgeProtocolTest {
                {"worktreeId":"w2","agents":[{"paneKey":"b","state":"done",
                  "activity":{"listed":true,"status":"done","unread":false}}]}]}""",
         )
-        assertEquals(258, s.unloadedWorktrees)
+        assertEquals("without returnedCount, the rows received", 258, s.unloadedWorktrees)
         val byId = s.agents.associateBy { it.id }
         assertTrue(byId.getValue("a").clearable)
         assertFalse("without the host's word, a verdict row is not clearable", byId.getValue("b").clearable)
@@ -241,10 +241,70 @@ class BridgeProtocolTest {
     @Test
     fun otherMessagesAndGarbage() {
         assertEquals(BridgeMessage.Hello, BridgeProtocol.parse("""{"type":"orca-spatial/hello","v":1}""", now))
-        assertEquals(BridgeMessage.Failure("not paired"), BridgeProtocol.parse("""{"type":"orca-spatial/error","v":1,"message":"not paired"}""", now))
+        assertEquals(BridgeMessage.Heartbeat, BridgeProtocol.parse("""{"type":"orca-spatial/heartbeat","v":1}""", now))
         assertEquals(null, BridgeProtocol.parse("""{"type":"orca-spatial/hello","v":2}""", now))
         assertEquals(null, BridgeProtocol.parse("""{"type":"other","v":1}""", now))
         assertEquals(null, BridgeProtocol.parse("not json", now))
-        assertTrue(BridgeProtocol.parse("x".repeat(BridgeProtocol.MAX_MESSAGE_CHARS + 1), now) is BridgeMessage.Failure)
+        val tooLarge = BridgeProtocol.parse("x".repeat(BridgeProtocol.MAX_MESSAGE_CHARS + 1), now)
+        assertEquals(BridgeMessage.Failure(BridgeProtocol.MESSAGE_TOO_LARGE, BridgeProtocol.MESSAGE_TOO_LARGE), tooLarge)
+    }
+
+    @Test
+    fun errorsKeepOnlyAShortCode() {
+        assertEquals(
+            BridgeMessage.Failure("stalled", "stalled"),
+            BridgeProtocol.parse("""{"type":"orca-spatial/error","v":1,"code":"stalled"}""", now),
+        )
+        val text = BridgeProtocol.parse(
+            """{"type":"orca-spatial/error","v":1,"code":"Timed out at ~/work/repo","message":"tab-1:pane-1 failed"}""",
+            now,
+        )
+        assertEquals("text is never kept, even where a code belongs", BridgeMessage.Failure("unknown", "unknown"), text)
+        assertEquals(BridgeMessage.Failure("unknown", "unknown"), BridgeProtocol.parse("""{"type":"orca-spatial/error","v":1}""", now))
+        assertEquals(
+            "a command result keeps a code only when it is one",
+            BridgeMessage.Command("agentActivity.clear", ok = false, code = null),
+            BridgeProtocol.parse("""{"type":"orca-spatial/command","v":1,"method":"agentActivity.clear","ok":false,"code":"no: tab-1:pane-1"}""", now),
+        )
+    }
+
+    @Test
+    fun notLoadedWorkspacesCountFromTheRowsTheHostReturned() {
+        // The bridge sends only worktrees with agents: 2 rows here, of the 500 the host returned.
+        val truncated = snapshot(
+            """{"type":"orca-spatial/snapshot","v":1,"totalCount":1000,"returnedCount":500,"truncated":true,"worktrees":[
+               {"worktreeId":"w1","agents":[{"paneKey":"a","state":"working"}]},
+               {"worktreeId":"w2","agents":[{"paneKey":"b","state":"waiting"}]}]}""",
+        )
+        assertEquals(500, truncated.unloadedWorktrees)
+        assertEquals(listOf("a", "b"), truncated.agents.map { it.id })
+        val complete = snapshot(
+            """{"type":"orca-spatial/snapshot","v":1,"totalCount":1000,"returnedCount":1000,"truncated":false,"worktrees":[
+               {"worktreeId":"w1","agents":[{"paneKey":"a","state":"working"}]}]}""",
+        )
+        assertEquals(0, complete.unloadedWorktrees)
+    }
+
+    @Test
+    fun workspacesPastTheAgentCapCountAsNotLoaded() {
+        fun rows(prefix: String, count: Int) = (1..count).joinToString(",") { """{"paneKey":"$prefix$it","state":"working"}""" }
+        val json = """{"type":"orca-spatial/snapshot","v":1,"totalCount":5,"returnedCount":5,"truncated":false,"worktrees":[
+            {"worktreeId":"w1","agents":[${rows("a", BridgeProtocol.MAX_AGENTS - 1)}]},
+            {"worktreeId":"w2","agents":[${rows("b", 3)}]},
+            {"worktreeId":"w3","agents":[${rows("c", 2)}]},
+            {"worktreeId":"w4","isArchived":true,"agents":[${rows("d", 2)}]},
+            {"worktreeId":"w5","agents":[]}]}"""
+        val message = BridgeProtocol.parse(json, now) as BridgeMessage.Snapshot
+        assertEquals(BridgeProtocol.MAX_AGENTS, message.snapshot.agents.size)
+        assertEquals("the cap falls inside w2", "b1", message.snapshot.agents.last().id)
+        assertEquals("w2 cut short and w3 left out; archived and empty ones do not count", 2, message.cappedWorktrees)
+        assertEquals(2, message.snapshot.unloadedWorktrees)
+        val alsoTruncated = json.replace(
+            """"totalCount":5,"returnedCount":5,"truncated":false""",
+            """"totalCount":300,"returnedCount":200,"truncated":true""",
+        )
+        assertEquals(102, (BridgeProtocol.parse(alsoTruncated, now) as BridgeMessage.Snapshot).snapshot.unloadedWorktrees)
+        val small = BridgeProtocol.parse("""{"type":"orca-spatial/snapshot","v":1,"worktrees":[{"worktreeId":"w","agents":[{"paneKey":"a","state":"done"}]}]}""", now)
+        assertEquals(0, (small as BridgeMessage.Snapshot).cappedWorktrees)
     }
 }

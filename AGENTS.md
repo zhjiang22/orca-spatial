@@ -26,12 +26,12 @@ Orca 的 PICO 空间版：
 
 - 2D UI 只能使用 SpatialUI（`com.pico.spatial.ui.*`），并包在 `PicoTheme` 里；禁止使用 Material。
 - 不保存配对链接或凭据：`ServerStore` 只保存去掉 `#pairing` 的主页地址。日志、截图和提交里都不能出现配对码或 hook token。
-- 原生桥只对已配对的**精确 origin** 和主 frame 生效。新增桥能力时只传最小数据（不传提示词和回复）。
+- 原生桥只对已配对的**精确 origin** 和主 frame 生效。新增桥能力时只传最小数据（不传提示词和回复）。桥每次成功读取都要发快照（内容变了）或心跳（没变），出错只发错误码；链路是否在线由 `core/LinkHealth` 判断（报错、或数据源超过 90 秒没有消息就是 `Degraded`），界面不另加计时。改了桥脚本要跑 `node --test tools/bridge-tests/`。
 - **ECS 资源所有权**：`destroy(true)` 会释放实体拥有的资源。多个实体共享的资源要 `toGlobal()`，并在 `OrbitScene.destroy()` 里 `close()`；不要复用已销毁实体上的资源句柄。违反这条会导致整个应用崩溃（工作台也会一起退出）。
 - **无障碍**：新增的 3D 元素必须设置 `AccessibilityComponent` 和 `setAccessibilityActions`，`semanticId` 只能是字面量或文件内的 `const`，动作要与手势调用同一个业务函数。
 - 动态无障碍组件（星球、星球标签）在 contract 里**按源码位置锚定**。如果改动了 `OrbitScene.publishOrbSemantics` 或 `AgentOrbitWindow.syncScene` 中标签调用点**之前**的行，需要重新锚定（见下文"验证"一节）。
 - **提醒规则只放在 `core/AttentionPolicy`**：什么时候闪烁、响、弹通知条，什么时候停，都由它决定（时钟由调用方注入，规则有单元测试）。界面和 `AgentHub` 只执行它给出的动作，不要在界面里另加计时或判断。
-- **日志**：注意力、拖拽和写回相关的日志只记动作类型、数量、距离和结果，不记标题、pane key 或 worktree id。
+- **日志**：注意力、拖拽和写回相关的日志只记动作类型、数量、距离和结果，不记标题、pane key 或 worktree id。桥上报的错误只记错误码，不记页面给的文字。
 - **写回 Orca**：清除（`agentActivity.clear`）和已读（`agentActivity.setRead`）会改用户的 Orca，只能由明确的用户操作触发（手势、按钮、无障碍动作）。它们经 `AgentHub.commands` 交给数据源所在工作台的 Orca Web 执行；命令只带 pane key，桥回报结果时不带 key。清除后的乐观隐藏只影响显示：`AgentHub.publish` 用完整快照判断新消息，隐藏到期会主动刷新。
 - **移除星球**：`retireOrb` 先立即去掉无障碍组件、碰撞和点击目标，再淡出。淡出靠每帧系统推进，淡完要等下一次同步或窗口的 15 秒时钟才销毁；星图不在视野里、或实时数据长时间不变时，淡出中的实体可能留一阵，所以不能让它继续出现在无障碍树里或接住捏合。
 - **视角**：SDK 6.3.4 只有注册了 `VolumeViewPointListener` 才会更新 `viewpoint` 状态，`AgentOrbitWindow` 里的空监听器不能删。系统的 `Left` 指用户站在体积自己的左侧（场景 +x），对应偏航 +90°。
