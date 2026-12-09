@@ -5,7 +5,7 @@ import kotlin.math.min
 
 /**
  * How insistently the headset is asking about one agent that needs the user.
- * Levels only rise until the user acts or the agent moves on.
+ * Levels only rise until the user acts or the agent moves on; a new request starts at NOTICE again.
  */
 enum class AttentionLevel {
     /** Present but not asking: already waiting when we connected, acknowledged, or snoozed. */
@@ -97,7 +97,8 @@ sealed interface AttentionAction {
  * has seen or handled the agent:
  *
  * - NOTICE (at once): flash and chime. Inside the agent's cue cooldown ([AttentionTracker]) it
- *   only flashes, but the ladder still starts.
+ *   only flashes, but the ladder still starts. An agent that asked again between two reads (still
+ *   waiting, but its state clock moved) is a new request and starts here too.
  * - NUDGE (after [AttentionConfig.nudgeAfterMillis]): ripples, plus a pop-up in the Workbench
  *   unless the user has already looked at the orbit.
  * - INSIST (after [AttentionConfig.insistAfterMillis]): a softer chime, at most
@@ -145,12 +146,14 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
      * Applies a snapshot. [events] are the transitions [AttentionTracker] found in it. A waiting
      * agent with a NEEDS_YOU event starts the ladder at NOTICE, even inside its cue cooldown (it
      * then flashes without a chime); one without an event (already waiting at connect) joins
-     * quietly.
+     * quietly. An agent that was waiting already and has a NEEDS_YOU event asked again (its state
+     * clock moved, see [AttentionTracker]): it starts over just like a new one, so whatever its
+     * last request had reached (handled, seen, snoozed, the ladder, reminders) is gone.
      */
     fun onSnapshot(snapshot: AgentSnapshot, events: List<AttentionEvent>, now: Long, quiet: Boolean): List<AttentionAction> {
         val waiting = snapshot.agents.filter { it.status.needsYou }.associateBy { it.id }
-        entries.keys.retainAll(waiting.keys)
         val news = events.filter { it.cue == AttentionCue.NEEDS_YOU }.mapTo(HashSet()) { it.agentId }
+        entries.keys.retainAll { it in waiting && it !in news }
         waiting.values.forEach { agent ->
             val entry = entries[agent.id]
             if (entry == null) {
