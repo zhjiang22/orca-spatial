@@ -18,8 +18,11 @@ A spatial client for [Orca](https://github.com/stablyai/orca) on PICO OS 6: the 
 需要 JDK 17+ 和 Android SDK。
 
 ```bash
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug assembleRelease
+node --test tools/bridge-tests/     # 桥脚本的测试（零依赖；CI 用 Node 22）
 ```
+
+Release 构建开启了 R8，产物未签名。推送到 `main` 和每个 pull request 时，CI（`.github/workflows/ci.yml`）会跑同样的命令。
 
 用 PICO 模拟器或头显安装 `app/build/outputs/apk/debug/app-debug.apk`。没有电脑可配对时，在连接页点"用示例智能体预览"即可体验星图。
 
@@ -31,4 +34,4 @@ A spatial client for [Orca](https://github.com/stablyai/orca) on PICO OS 6: the 
 
 ## 状态
 
-已在 PICO OS 6.3 模拟器上验证（单元测试、端到端测试、无障碍审计）。帧率、空间音频、手势手感和手柄震动还需要真机验证。包名仍是临时的 `com.example.orcaspatial.p56f38d9d`。
+已在 PICO OS 6.3 模拟器上验证（单元测试、桥脚本测试、端到端测试、无障碍审计，Debug 和 Release 构建）。帧率、空间音频、手势手感和手柄震动还需要真机验证。包名仍是临时的 `com.example.orcaspatial.p56f38d9d`。

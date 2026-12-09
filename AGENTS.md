@@ -113,7 +113,7 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
    - Orca 只在有存活的智能体进程时才把它列出来（终端自己的 shell 不算），所以直接向 hook 端口 POST 会得到 204，但列表里什么都没有。这个脚本自己就是那个进程，事件交给 Orca 自带的 hook 脚本（`~/.orca/agent-hooks/claude-hook.sh`）发送。hook token 留在运行时的 endpoint 文件里，脚本不读也不打印。
    - 脚本只在第一个参数指定的测试运行时的终端里工作，在别的 Orca（包括你真实的那个）的终端里会拒绝运行。
    - `orca terminal send` 每次大约要 1 秒。要让两次状态变化挨得很近（例如测 10 秒冷却），把它们写在同一行。
-   - `quit` 之后，智能体在十几秒内从列表里消失。
+   - `quit` 之后，智能体在几秒内从列表里消失。
 
    需要直接读写主机状态时（例如核对已读 / 清除标记，或用 `ui.setWorkspaceNotificationMuted` 静音一个 worktree），可以在 Debug 构建里用 WebView 远程调试：`pico-cli adb forward tcp:9333 localabstract:webview_devtools_remote_<应用 pid> --device emulator-5554`，在 Orca Web 页面里执行 `window.api.runtime.call({method, params})`。只返回需要的字段，不要打印页面 URL 或存储内容。
 
@@ -126,8 +126,10 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
 ## 验证
 
 ```bash
-./gradlew testDebugUnitTest                                   # 70 个单元测试
+./gradlew testDebugUnitTest                                   # 195 个单元测试
+node --test tools/bridge-tests/                               # 31 个桥脚本测试（零依赖；CI 用 Node 22）
 tools/orbit_lifecycle_check.sh emulator-5554                  # 星图生命周期回归（应用已启动、工作台工具栏可见、示例数据关着）
+# 这个脚本属于 pico-cli 托管的 .claude/skills/（被 .gitignore 忽略，不在仓库里）；检出里没有时，先用 PICO 的项目配置流程把托管文件装回来
 python3 -I .claude/skills/spatial-sdk-guideline/scripts/check_experimental_api_opt_in.py --target .
 
 pico-cli accessibility project-audit --project . --format json
