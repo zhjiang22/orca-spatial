@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer run for the same branch or pull request cancels the one still in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Tests and builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # Caches the Gradle user home and validates the wrapper jar. "basic" is the open-source
+      # provider on the plain GitHub Actions cache; the default "enhanced" one is proprietary.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      # The Spatial SDK comes from the Maven repository declared in settings.gradle.kts; AGP
+      # downloads any Android SDK platform the runner lacks. Release runs R8.
+      - name: Unit tests, Debug and Release builds
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --console=plain
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Bridge script tests
+        run: node --test tools/bridge-tests/
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
