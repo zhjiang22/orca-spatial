@@ -7,17 +7,17 @@
     "passed": true,
     "scope": {
       "kind": "scenario",
-      "scenario": "live-no-agents",
+      "scenario": "no-agents",
       "pendingComponentIds": [
         "attachment:af927f0c0e133aad",
-        "entity:ea21e5c6587e31fb",
-        "attachment:41baa9088dc8ba64"
+        "entity:835832b5ff8d638d",
+        "attachment:bbd81919453e4d83"
       ]
     },
     "snapshot": {
-      "id": "s_4800090",
-      "revision": 4800090,
-      "nodeCount": 190,
+      "id": "s_568850",
+      "revision": 568850,
+      "nodeCount": 218,
       "windowCount": 5,
       "truncated": false,
       "attempts": 3,
