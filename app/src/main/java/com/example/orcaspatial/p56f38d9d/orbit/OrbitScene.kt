@@ -10,6 +10,10 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionCue
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.CoreAmbience
 import com.example.orcaspatial.p56f38d9d.core.CoreGlow
+import com.example.orcaspatial.p56f38d9d.core.DragVelocity
+import com.example.orcaspatial.p56f38d9d.core.DropAction
+import com.example.orcaspatial.p56f38d9d.core.DropRules
+import com.example.orcaspatial.p56f38d9d.core.MutableVec3
 import com.example.orcaspatial.p56f38d9d.core.OrbColor
 import com.example.orcaspatial.p56f38d9d.core.OrbMood
 import com.example.orcaspatial.p56f38d9d.core.OrbSlot
@@ -17,6 +21,7 @@ import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
 import com.example.orcaspatial.p56f38d9d.core.OrbStyle
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
 import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
+import com.example.orcaspatial.p56f38d9d.core.OrbitMotion
 import com.example.orcaspatial.p56f38d9d.core.RingGuide
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.pico.spatial.core.container.SpatialViewContent
@@ -32,6 +37,7 @@ import com.pico.spatial.core.ecs.LookAtComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.ObjectAudioComponent
 import com.pico.spatial.core.ecs.OpacityControllerComponent
+import com.pico.spatial.core.ecs.Scene
 import com.pico.spatial.core.ecs.SceneUpdateContext
 import com.pico.spatial.core.ecs.System
 import com.pico.spatial.core.ecs.TransformComponent
@@ -50,6 +56,7 @@ import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.ui.foundation.content.clearAccessibilityActions
 import com.pico.spatial.ui.foundation.content.setAccessibilityActions
 import com.pico.spatial.ui.platform.ViewPoint
+import java.util.IdentityHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -79,8 +86,14 @@ class OrbComponent : Component() {
     @Volatile var rippleColor: OrbColor = OrbVisuals.styleOf(OrbMood.NEEDS_YOU).color
     @Volatile var ripple: Entity? = null
     @Volatile var rippleMaterial: UnlitMaterial? = null
+    /** The ripple ring's transform, kept so a running wave needs no lookup per frame. */
+    @Volatile var rippleTransform: TransformComponent? = null
+    /** Whether the ripple ring shows (tracked here, not read back from the entity every frame). */
+    @Volatile var rippleShown: Boolean = false
     /** The floating label; hidden while an orbiting orb would put it over the Orca core. */
     @Volatile var label: Entity? = null
+    /** Whether [label] is hidden because it would sit over the core. */
+    @Volatile var labelHidden: Boolean = false
     /** The scene root the core sits at the origin of (labels are judged in its frame). */
     @Volatile var frameRef: Entity? = null
     /** Which side of the volume the user looks from. */
@@ -89,6 +102,18 @@ class OrbComponent : Component() {
     @Volatile var fadeStart: Double = -1.0
     /** Fully faded; the scene may destroy it. */
     @Volatile var faded: Boolean = false
+    /** Fades the orb out; attached to the orb when its agent leaves. */
+    @Volatile var opacity: OpacityControllerComponent? = null
+    /**
+     * Where the orb sits in its parent's frame, as last placed. [OrbitSystem] eases this toward the
+     * slot and writes it to the transform, so it never reads the transform back; the scene keeps it
+     * up to date whenever it moves the orb itself.
+     */
+    val shown = MutableVec3()
+    /** Settled on a slot that holds still (parked, or selected): nothing to write until it moves. */
+    @Volatile var atRest: Boolean = false
+    /** Halo scale last written; steady halos are not rewritten. */
+    @Volatile var haloScale: Float = Float.NaN
 
     override fun clone(): Component = OrbComponent().also {
         it.agentId = agentId
@@ -105,11 +130,18 @@ class OrbComponent : Component() {
         it.rippleColor = rippleColor
         it.ripple = ripple
         it.rippleMaterial = rippleMaterial
+        it.rippleTransform = rippleTransform
+        it.rippleShown = rippleShown
         it.label = label
+        it.labelHidden = labelHidden
         it.frameRef = frameRef
         it.view = view
         it.fadeStart = fadeStart
         it.faded = faded
+        it.opacity = opacity
+        it.shown.set(shown.x, shown.y, shown.z)
+        it.atRest = atRest
+        it.haloScale = haloScale
     }
 }
 
@@ -172,11 +204,14 @@ class SpinComponent : Component() {
     /** Degrees per second; decays after the user lets go. */
     @Volatile var velocity: Float = 0f
     @Volatile var dragging: Boolean = false
+    /** Angle last written to the frame; a turntable at rest is not rewritten. */
+    @Volatile var shownDegrees: Float = Float.NaN
 
     override fun clone(): Component = SpinComponent().also {
         it.degrees = degrees
         it.velocity = velocity
         it.dragging = dragging
+        it.shownDegrees = shownDegrees
     }
 }
 
@@ -193,64 +228,151 @@ object OrbitClock {
 }
 
 /**
+ * Changes whenever [OrbitScene] creates, destroys or re-parents an entity [OrbitSystem] animates.
+ * The system keeps the entities and components it animates between frames and drops them all as
+ * soon as this moves, so it never touches an entity after it was destroyed. Both run on the main
+ * thread.
+ */
+object OrbitEntities {
+    @Volatile var revision: Int = 0
+        private set
+
+    fun changed() {
+        revision++
+    }
+}
+
+/**
  * Moves every orb along its planned slot, smooths re-layouts, and animates halos, ripples, the
  * core's ambient light and the constellation's coasting spin. Registered by the Agent Orbit
  * window for as long as it is open.
+ *
+ * Per frame it only does what changes something: what it animates is looked up once per
+ * [OrbitEntities.revision] instead of queried every frame, orbs settled on a still slot and
+ * steady halos are not rewritten, and the turntable is only turned while it moves.
  */
 class OrbitSystem : System() {
+    private class OrbView(val entity: Entity, val orb: OrbComponent, val transform: TransformComponent, val halo: TransformComponent?)
+    private class CoreView(val core: CoreComponent, val glow: TransformComponent?)
+    private class SpinView(val spin: SpinComponent, val transform: TransformComponent)
+    private class FacingView(val facing: FacingComponent, val transform: TransformComponent)
+    private class TetherView(val tether: TetherComponent, val dots: List<TransformComponent>)
+
+    /** What one scene holds for this system, valid for one [OrbitEntities.revision]. */
+    private class Animated(
+        val orbs: List<OrbView>,
+        val cores: List<CoreView>,
+        val spins: List<SpinView>,
+        val facings: List<FacingView>,
+        val tethers: List<TetherView>,
+    ) {
+        val isEmpty: Boolean
+            get() = orbs.isEmpty() && cores.isEmpty() && spins.isEmpty() && facings.isEmpty() && tethers.isEmpty()
+    }
+
+    /** Updates arrive per container scene; only the Agent Orbit volume's holds anything of ours. */
+    private val animated = IdentityHashMap<Scene, Animated>()
+    private var revision = -1
+    /** Scratch target position, reused every frame. */
+    private val target = MutableVec3()
+
     override fun update(context: SceneUpdateContext) {
+        if (revision != OrbitEntities.revision) {
+            // Something was created, destroyed or moved between frames: forget every handle first.
+            animated.clear()
+            revision = OrbitEntities.revision
+        }
+        val here = animated.getOrPut(context.scene) { collect(context.scene) }
+        if (here.isEmpty) return
         val dt = context.deltaTime.toDouble().coerceIn(0.0, 0.1)
         OrbitClock.seconds += dt
         val t = OrbitClock.seconds
         // Exponential approach: new slots glide in over ~0.4 s instead of teleporting.
         val follow = (1.0 - exp(-dt * 7.0)).toFloat()
-        val scene = context.scene
-        scene.queryEntity(EntityQueryCondition.hasComponent(OrbComponent::class.java)).forEach { updateOrb(it, t, follow) }
-        scene.queryEntity(EntityQueryCondition.hasComponent(CoreComponent::class.java)).forEach { updateCore(it, t, follow) }
-        scene.queryEntity(EntityQueryCondition.hasComponent(SpinComponent::class.java)).forEach { updateSpin(it, dt) }
-        scene.queryEntity(EntityQueryCondition.hasComponent(FacingComponent::class.java)).forEach { updateFacing(it, follow) }
-        scene.queryEntity(EntityQueryCondition.hasComponent(TetherComponent::class.java)).forEach { updateTether(it) }
+        for (i in here.orbs.indices) updateOrb(here.orbs[i], t, follow)
+        for (i in here.cores.indices) updateCore(here.cores[i], t, follow)
+        for (i in here.spins.indices) updateSpin(here.spins[i], dt)
+        for (i in here.facings.indices) updateFacing(here.facings[i], follow)
+        for (i in here.tethers.indices) updateTether(here.tethers[i])
     }
 
-    private fun updateOrb(entity: Entity, t: Double, follow: Float) {
-        val orb = entity.components[OrbComponent::class.java] ?: return
+    private fun collect(scene: Scene): Animated {
+        fun withComponent(type: Class<out Component>) = scene.queryEntity(EntityQueryCondition.hasComponent(type))
+        return Animated(
+            orbs = withComponent(OrbComponent::class.java).mapNotNull { entity ->
+                entity.components[OrbComponent::class.java]?.let { OrbView(entity, it, entity.transform(), it.halo?.transform()) }
+            },
+            cores = withComponent(CoreComponent::class.java).mapNotNull { entity ->
+                entity.components[CoreComponent::class.java]?.let { CoreView(it, it.glow?.transform()) }
+            },
+            spins = withComponent(SpinComponent::class.java).mapNotNull { entity ->
+                entity.components[SpinComponent::class.java]?.let { SpinView(it, entity.transform()) }
+            },
+            facings = withComponent(FacingComponent::class.java).mapNotNull { entity ->
+                entity.components[FacingComponent::class.java]?.let { FacingView(it, entity.transform()) }
+            },
+            tethers = withComponent(TetherComponent::class.java).mapNotNull { entity ->
+                entity.components[TetherComponent::class.java]?.let { tether -> TetherView(tether, tether.dots.map { it.transform() }) }
+            },
+        )
+    }
+
+    private fun updateOrb(view: OrbView, t: Double, follow: Float) {
+        val orb = view.orb
         if (orb.fadeStart >= 0) {
             // Its agent left: fade out (label included) while shrinking a little; the scene
-            // destroys it once it is invisible.
+            // destroys it once it is invisible. Once faded there is nothing left to write.
+            if (orb.faded) return
             val left = (1.0 - (t - orb.fadeStart) / FADE_SECONDS).coerceIn(0.0, 1.0).toFloat()
-            entity.components[OpacityControllerComponent::class.java]?.opacity = left
-            entity.transform().setScaleVector(Vector3(0.7f + 0.3f * left))
+            orb.opacity?.opacity = left
+            view.transform.setScaleVector(Vector3(0.7f + 0.3f * left))
             if (left <= 0f) orb.faded = true
             return
         }
         val slot = orb.slot ?: return
         val style = orb.style
         orb.label?.let { label ->
-            val hide = !slot.parked && labelCoversCore(entity, orb)
-            if (label.selfEnabled == hide) label.enabled = !hide
+            val hide = !slot.parked && labelCoversCore(view.entity, orb)
+            if (hide != orb.labelHidden) {
+                label.enabled = !hide
+                orb.labelHidden = hide
+            }
         }
         if (orb.selected && orb.frozenAngleTime < 0) orb.frozenAngleTime = t
         if (!orb.selected) orb.frozenAngleTime = -1.0
         if (!orb.dragging) {
-            val at = if (orb.frozenAngleTime >= 0) orb.frozenAngleTime else t
-            val target = slot.positionAt(at)
-            val transform = entity.transform()
-            val current = transform.position
-            transform.setPosition(
-                Vector3(
-                    current.x + (target.x - current.x) * follow,
-                    current.y + (target.y + style.liftMeters - current.y) * follow,
-                    current.z + (target.z - current.z) * follow,
-                ),
-            )
+            slot.positionAt(if (orb.frozenAngleTime >= 0) orb.frozenAngleTime else t, target)
+            moveToward(view, target.x, target.y + style.liftMeters, target.z, follow)
         }
-        orb.halo?.transform()?.let { halo ->
+        view.halo?.let { halo ->
             val pulse = OrbVisuals.pulseScale(style, t, orb.phase)
             val flash = if (t < orb.flashUntil) 1f + 0.9f * sin(((orb.flashUntil - t) / 1.2) * PI).toFloat() else 1f
             val held = if (orb.selected || orb.dragging) 1.25f else 1f
-            halo.setScaleVector(Vector3(pulse * flash * held))
+            val scale = pulse * flash * held
+            if (scale != orb.haloScale) {
+                orb.haloScale = scale
+                halo.setScaleVector(Vector3(scale))
+            }
         }
         animateRipple(orb, t)
+    }
+
+    /**
+     * Eases the orb toward its slot (around the core when the slot is far round the ring, see
+     * [OrbitMotion]). An orb that has settled on a slot that holds still is left alone.
+     */
+    private fun moveToward(view: OrbView, tx: Float, ty: Float, tz: Float, follow: Float) {
+        val orb = view.orb
+        val p = orb.shown
+        if (abs(tx - p.x) < REST_METERS && abs(ty - p.y) < REST_METERS && abs(tz - p.z) < REST_METERS) {
+            if (orb.atRest) return
+            p.set(tx, ty, tz)
+            orb.atRest = true
+        } else {
+            orb.atRest = false
+            OrbitMotion.approach(p, tx, ty, tz, follow)
+        }
+        view.transform.setPosition(Vector3(p.x, p.y, p.z))
     }
 
     /**
@@ -259,7 +381,8 @@ class OrbitSystem : System() {
      */
     private fun labelCoversCore(entity: Entity, orb: OrbComponent): Boolean {
         val frame = orb.frameRef ?: return false
-        val p = positionIn(entity, frame) ?: return false
+        val local = orb.shown
+        val p = positionIn(Vector3(local.x, local.y, local.z), entity.getParent(), frame) ?: return false
         val across = when (orb.view) {
             ViewPoint.Right, ViewPoint.Left -> p.z
             else -> p.x
@@ -273,19 +396,22 @@ class OrbitSystem : System() {
      * transforms on the way up. Per-frame callers use this instead of `convertPositionTo`, which
      * the SDK logs on every call. Frames between them are unscaled (only the scene root scales).
      */
-    private fun positionIn(entity: Entity, frame: Entity): Vector3? {
-        var p = entity.transform().position
-        var parent = entity.getParent()
-        while (parent != null && parent !== frame) {
-            val t = parent.transform()
+    private fun positionIn(entity: Entity, frame: Entity): Vector3? = positionIn(entity.transform().position, entity.getParent(), frame)
+
+    /** [local], a position in [parent]'s frame, expressed in [frame] (an ancestor of [parent]). */
+    private fun positionIn(local: Vector3, parent: Entity?, frame: Entity): Vector3? {
+        var p = local
+        var at = parent
+        while (at != null && at !== frame) {
+            val t = at.transform()
             p = t.quaternion.rotateVector(p) + t.position
-            parent = parent.getParent()
+            at = at.getParent()
         }
-        return if (parent === frame) p else null
+        return if (at === frame) p else null
     }
 
-    private fun updateFacing(entity: Entity, follow: Float) {
-        val facing = entity.components[FacingComponent::class.java] ?: return
+    private fun updateFacing(view: FacingView, follow: Float) {
+        val facing = view.facing
         // Shortest way round, eased like the orbs so a change of side reads as a turn.
         val delta = ((facing.targetYaw - facing.shownYaw) % 360f + 540f) % 360f - 180f
         if (abs(delta) < 0.05f) {
@@ -294,18 +420,18 @@ class OrbitSystem : System() {
         } else {
             facing.shownYaw += delta * follow * 0.6f
         }
-        entity.transform().setEulerAngles(EulerAngles(0f, facing.shownYaw, 0f))
+        view.transform.setEulerAngles(EulerAngles(0f, facing.shownYaw, 0f))
     }
 
-    private fun updateTether(entity: Entity) {
-        val tether = entity.components[TetherComponent::class.java] ?: return
+    private fun updateTether(view: TetherView) {
+        val tether = view.tether
         val frame = tether.frame ?: return
         val a = tether.from?.let { positionIn(it, frame) } ?: return
         val b = tether.to?.let { positionIn(it, frame) } ?: return
-        val n = tether.dots.size
-        tether.dots.forEachIndexed { i, dot ->
+        val n = view.dots.size
+        for (i in 0 until n) {
             val f = (i + 1f) / (n + 1f)
-            dot.transform().setPosition(Vector3(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f))
+            view.dots[i].setPosition(Vector3(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f))
         }
     }
 
@@ -317,7 +443,7 @@ class OrbitSystem : System() {
             if (orb.ripplePeriod > 0) {
                 orb.rippleStart = t
             } else {
-                if (ring.selfEnabled) ring.enabled = false
+                showRipple(orb, ring, false)
                 return
             }
         }
@@ -325,13 +451,13 @@ class OrbitSystem : System() {
         if (age < RIPPLE_SECONDS) {
             val p = (age / RIPPLE_SECONDS).toFloat()
             val grown = 1f - (1f - p) * (1f - p)
-            if (!ring.selfEnabled) ring.enabled = true
-            ring.transform().setScaleVector(Vector3(1f + (RIPPLE_MAX_SCALE - 1f) * grown))
+            showRipple(orb, ring, true)
+            orb.rippleTransform?.setScaleVector(Vector3(1f + (RIPPLE_MAX_SCALE - 1f) * grown))
             val fade = (1f - p) * (1f - p) * RIPPLE_GAIN
             val c = orb.rippleColor
             material.setBaseColor(Color4(c.r * fade, c.g * fade, c.b * fade, 1f))
         } else {
-            if (ring.selfEnabled) ring.enabled = false
+            showRipple(orb, ring, false)
             if (orb.ripplePeriod > 0) {
                 if (age >= orb.ripplePeriod) orb.rippleStart = t
             } else {
@@ -340,8 +466,14 @@ class OrbitSystem : System() {
         }
     }
 
-    private fun updateCore(entity: Entity, t: Double, follow: Float) {
-        val core = entity.components[CoreComponent::class.java] ?: return
+    private fun showRipple(orb: OrbComponent, ring: Entity, show: Boolean) {
+        if (orb.rippleShown == show) return
+        ring.enabled = show
+        orb.rippleShown = show
+    }
+
+    private fun updateCore(view: CoreView, t: Double, follow: Float) {
+        val core = view.core
         val target = core.target
         if (core.shownCore != target.core || core.shownGlow != target.glow) {
             core.shownCore = ease(core.shownCore, target.core, follow * 0.5f)
@@ -349,20 +481,24 @@ class OrbitSystem : System() {
             core.coreMaterial?.setBaseColor(core.shownCore.toColor4(1f))
             core.glowMaterial?.setBaseColor(core.shownGlow.toColor4(1f))
         }
+        // The glow always breathes, so it is written every frame.
         val breath = 1f + target.breathAmplitude * sin(2.0 * PI * target.breathHz * t).toFloat()
         val flash = if (t < core.flashUntil) 1f + 0.6f * sin(((core.flashUntil - t) / 0.8) * PI).toFloat() else 1f
         val hot = if (core.hot) 1.35f else 1f
-        core.glow?.transform()?.setScaleVector(Vector3(target.glowScale * breath * flash * hot))
+        view.glow?.setScaleVector(Vector3(target.glowScale * breath * flash * hot))
     }
 
-    private fun updateSpin(entity: Entity, dt: Double) {
-        val spin = entity.components[SpinComponent::class.java] ?: return
+    private fun updateSpin(view: SpinView, dt: Double) {
+        val spin = view.spin
         if (!spin.dragging && spin.velocity != 0f) {
             spin.degrees = (spin.degrees + spin.velocity * dt.toFloat()) % 360f
             spin.velocity *= exp(-dt * SPIN_DAMPING).toFloat()
             if (abs(spin.velocity) < 0.5f) spin.velocity = 0f
         }
-        entity.transform().setEulerAngles(EulerAngles(0f, spin.degrees, 0f))
+        // Turned only while held or coasting.
+        if (spin.degrees == spin.shownDegrees) return
+        spin.shownDegrees = spin.degrees
+        view.transform.setEulerAngles(EulerAngles(0f, spin.degrees, 0f))
     }
 
     private fun ease(from: OrbColor, to: OrbColor, k: Float): OrbColor {
@@ -380,6 +516,8 @@ class OrbitSystem : System() {
         /** A label centre this close to the core (scene meters) would hide it. */
         const val LABEL_CORE_HALF_WIDTH = 0.09f
         const val LABEL_CORE_HALF_HEIGHT = 0.07f
+        /** An orb this close to a slot that holds still has arrived (scene meters). */
+        const val REST_METERS = 1e-4f
     }
 }
 
@@ -429,11 +567,7 @@ class OrbitScene {
     private class PendingCue(val agentId: String, val flash: AttentionCue?, val chime: AttentionCue?, val volume: Float, val at: Double)
 
     private sealed interface Drag {
-        class OrbDrag(val agentId: String, val start: Vector3) : Drag {
-            var lastAt = 0L
-            var vx = 0f
-            var vy = 0f
-            var vz = 0f
+        class OrbDrag(val agentId: String, val start: Vector3, val velocity: DragVelocity) : Drag {
             var hint: DropHint? = null
         }
         class SpinDrag : Drag {
@@ -472,7 +606,9 @@ class OrbitScene {
      * Resource ownership: destroying an entity releases the resources it owns, so anything shared
      * by several orbs (sphere and ripple meshes, chimes) is made global and released only in
      * [destroy], after every entity that used it is gone. Per-orb materials and shapes die with
-     * their orb.
+     * their orb. [OrbitSystem] keeps handles to what it animates between frames, so every place
+     * that creates, destroys or re-parents such an entity calls [OrbitEntities.changed] before
+     * the next frame.
      */
     private var orbMesh: MeshResource? = null
     private var haloMesh: MeshResource? = null
@@ -561,6 +697,7 @@ class OrbitScene {
         sceneRoot.addChild(attentionRoot)
         buildCore(content, sceneRoot)
         content.addEntity(sceneRoot)
+        OrbitEntities.changed()
         root = sceneRoot
         spin = spinRoot
         this.spinState = spinState
@@ -784,6 +921,7 @@ class OrbitScene {
             addChild(halo)
         }
         parent.addChild(root)
+        OrbitEntities.changed()
         hitIds[core.id] = agent.id
         val offersSnooze = agent.status.needsYou && attentionById[agent.id]?.snoozed != true
         val offersClear = canClearAgent(agent)
@@ -872,8 +1010,10 @@ class OrbitScene {
         }
         faceViewer(holder)
         orb.root.addChild(holder)
-        orb.component.ripple = holder
+        orb.component.rippleTransform = holder.transform()
+        orb.component.rippleShown = false
         orb.component.rippleMaterial = material
+        orb.component.ripple = holder
         return holder
     }
 
@@ -896,11 +1036,12 @@ class OrbitScene {
     /** Dotted tethers from waiting workers on the arc back to their coordinators. */
     private fun updateTethers(slots: List<OrbSlot>, sceneRoot: Entity) {
         val wanted = slots.mapNotNull { slot -> slot.tetherTo?.let { slot.agentId to it } }.toMap()
-        tethers.entries.removeAll { (worker, link) ->
+        val removed = tethers.entries.removeAll { (worker, link) ->
             val stale = wanted[worker] != link.first || worker !in orbs || link.first !in orbs
             if (stale) link.second.destroy(true)
             stale
         }
+        if (removed) OrbitEntities.changed()
         wanted.forEach { (worker, coordinator) ->
             if (worker in tethers) return@forEach
             val from = orbs[worker]?.root ?: return@forEach
@@ -932,22 +1073,35 @@ class OrbitScene {
         }
         dots.forEach { holder.addChild(it) }
         sceneRoot.addChild(holder)
+        OrbitEntities.changed()
         return holder
     }
 
     private fun removeTethersOf(agentId: String) {
-        tethers.entries.removeAll { (worker, link) ->
+        val removed = tethers.entries.removeAll { (worker, link) ->
             val involved = worker == agentId || link.first == agentId
             if (involved) link.second.destroy(true)
             involved
         }
+        if (removed) OrbitEntities.changed()
     }
 
     private fun moveToFrame(orb: Orb, frame: Entity) {
         val here = runCatching { orb.root.convertPositionTo(Vector3(0f, 0f, 0f), frame) }.getOrNull()
         orb.root.removeFromParent()
-        if (here != null) orb.root.transform().setPosition(here)
+        if (here != null) place(orb, here.x, here.y, here.z)
         frame.addChild(orb.root)
+        OrbitEntities.changed()
+    }
+
+    /**
+     * Puts the orb at a position in its parent's frame. Every move the scene makes goes through
+     * here, so the system's copy of the position ([OrbComponent.shown]) stays true.
+     */
+    private fun place(orb: Orb, x: Float, y: Float, z: Float) {
+        orb.root.transform().setPosition(Vector3(x, y, z))
+        orb.component.shown.set(x, y, z)
+        orb.component.atRest = false
     }
 
     /**
@@ -962,6 +1116,7 @@ class OrbitScene {
             (orbs.values + dying).filter { it.root.getParent() === orb.root }.forEach { moveToFrame(it, spinRoot) }
         }
         orb.root.components.set(OpacityControllerComponent(1f))
+        orb.component.opacity = orb.root.components[OpacityControllerComponent::class.java]
         orb.component.fadeStart = OrbitClock.seconds
         orb.retiredAtMillis = SystemClock.elapsedRealtime()
         dying += orb
@@ -998,9 +1153,10 @@ class OrbitScene {
      */
     fun reapFaded() {
         val now = SystemClock.elapsedRealtime()
-        dying.removeAll { orb ->
+        val reaped = dying.removeAll { orb ->
             (orb.component.faded || now - orb.retiredAtMillis > FADE_DEADLINE_MILLIS).also { if (it) orb.root.destroy(true) }
         }
+        if (reaped) OrbitEntities.changed()
     }
 
     /** Parents an attachment label to its orb (or re-parents after a re-layout). */
@@ -1013,6 +1169,7 @@ class OrbitScene {
         faceViewer(label)
         orb.root.addChild(label)
         orb.label = label
+        orb.component.labelHidden = !label.selfEnabled
         orb.component.label = label
     }
 
@@ -1046,7 +1203,8 @@ class OrbitScene {
         val position = when (kind) {
             // Above the attention arc and in front of its labels, so it never hides an orb.
             FixedPanel.DETAILS -> Vector3(0f, 0.2f, 0.27f)
-            FixedPanel.MESSAGE -> Vector3(0f, -0.13f, 0.16f)
+            // Below the core label (which shows drop hints) and the front of the outer ring.
+            FixedPanel.MESSAGE -> Vector3(0f, -0.165f, 0.16f)
             FixedPanel.CORE_LABEL -> Vector3(0f, -OrbitLayout.CORE_RADIUS_METERS * 2.1f, 0f)
         }
         panel.transform().setPosition(position)
@@ -1107,7 +1265,8 @@ class OrbitScene {
         val orb = orbs[id] ?: return false
         moveToFrame(orb, sceneRoot)
         orb.component.dragging = true
-        drag = Drag.OrbDrag(id, orb.root.transform().position).also { it.lastAt = nowMillis }
+        val at = orb.component.shown
+        drag = Drag.OrbDrag(id, Vector3(at.x, at.y, at.z), DragVelocity().also { it.start(nowMillis) })
         return true
     }
 
@@ -1122,19 +1281,10 @@ class OrbitScene {
                 val lx = dx / fitScale
                 val ly = dy / fitScale
                 val lz = dz / fitScale
-                val p = orb.root.transform().position
-                val next = Vector3(
-                    (p.x + lx).coerceIn(-DRAG_LIMIT_XZ, DRAG_LIMIT_XZ),
-                    (p.y + ly).coerceIn(-DRAG_LIMIT_Y, DRAG_LIMIT_Y),
-                    (p.z + lz).coerceIn(-DRAG_LIMIT_XZ, DRAG_LIMIT_XZ),
-                )
-                orb.root.transform().setPosition(next)
-                val dt = ((nowMillis - held.lastAt).coerceIn(4L, 100L)) / 1000f
-                held.vx = held.vx * 0.6f + (lx / dt) * 0.4f
-                held.vy = held.vy * 0.6f + (ly / dt) * 0.4f
-                held.vz = held.vz * 0.6f + (lz / dt) * 0.4f
-                held.lastAt = nowMillis
-                val hint = hintFor(held, next)
+                val from = orb.component.shown
+                place(orb, DropRules.clampX(from.x + lx), DropRules.clampY(from.y + ly), DropRules.clampZ(from.z + lz))
+                held.velocity.onMove(lx, ly, lz, nowMillis)
+                val hint = hintFor(held, orb.component.shown)
                 if (hint != held.hint) {
                     held.hint = hint
                     coreState?.hot = hint == DropHint.OPEN
@@ -1154,10 +1304,11 @@ class OrbitScene {
     }
 
     /**
-     * Lets go: into the core opens the agent; flung away it snoozes a waiting agent or clears a
-     * finished one; anywhere else it flies home.
+     * Lets go at [nowMillis] (the clock of [dragBy]): into the core opens the agent; flung away it
+     * snoozes a waiting agent or clears a finished one; anywhere else it flies home. A hand that
+     * held still before letting go has no fling speed left (see [DropRules.releaseWeight]).
      */
-    fun endDrag(): DropResult {
+    fun endDrag(nowMillis: Long): DropResult {
         val held = drag ?: return DropResult.None
         drag = null
         return when (held) {
@@ -1170,20 +1321,25 @@ class OrbitScene {
                 coreState?.hot = false
                 if (held.hint != null) onDropHint(null)
                 val orb = orbs[held.agentId] ?: return DropResult.None
-                val p = orb.root.transform().position
+                val p = orb.component.shown
                 val (a, b) = inViewPlane(p.x, p.y, p.z)
-                val (va, vb) = inViewPlane(held.vx, held.vy, held.vz)
+                val velocity = held.velocity
+                val weight = velocity.weightAt(nowMillis)
+                val (va, vb) = inViewPlane(velocity.x * weight, velocity.y * weight, velocity.z * weight)
                 val distance = length(a, b, 0f)
                 val outward = if (distance > 1e-4f) (va * a + vb * b) / distance else 0f
                 val moved = moved(held, p)
-                Log.i(TAG, "Let go %.3f m from the core as seen from %s, moved %.3f m, outward %.2f m/s".format(distance, viewpoint, moved, outward))
-                val flung = distance >= FLING_RADIUS || (outward >= FLING_SPEED && distance >= FLING_MIN_RADIUS)
-                val result = when {
-                    moved < MIN_TRAVEL -> DropResult.None
-                    distance <= CAPTURE_RADIUS -> DropResult.Open(held.agentId)
-                    flung && canSnooze(held.agentId) -> DropResult.Snooze(held.agentId)
-                    flung && canClear(held.agentId) -> DropResult.Clear(held.agentId)
-                    else -> DropResult.None
+                Log.i(
+                    TAG,
+                    "Let go %.3f m from the core as seen from %s, moved %.3f m, outward %.2f m/s, %d ms after the last move"
+                        .format(distance, viewpoint, moved, outward, nowMillis - velocity.lastAt),
+                )
+                val id = held.agentId
+                val result = when (DropRules.decide(distance, outward, moved, canSnooze(id), canClear(id))) {
+                    DropAction.OPEN -> DropResult.Open(id)
+                    DropAction.SNOOZE -> DropResult.Snooze(id)
+                    DropAction.CLEAR -> DropResult.Clear(id)
+                    DropAction.NONE -> DropResult.None
                 }
                 settle(orb, swallowed = result is DropResult.Open)
                 result
@@ -1212,21 +1368,21 @@ class OrbitScene {
             // Into the core and back out: the drop "took", and the orb returns to its slot from
             // the core (a worker's frame is its coordinator, so measure where the core is in it).
             val core = coreEntity?.let { runCatching { it.convertPositionTo(Vector3(0f, 0f, 0f), frame) }.getOrNull() }
-            orb.root.transform().setPosition(core ?: Vector3(0f, 0f, 0f))
+            place(orb, core?.x ?: 0f, core?.y ?: 0f, core?.z ?: 0f)
             coreState?.flashUntil = OrbitClock.seconds + 0.8
         }
         orb.component.dragging = false
     }
 
-    private fun hintFor(held: Drag.OrbDrag, p: Vector3): DropHint? {
-        if (moved(held, p) < MIN_TRAVEL) return null
+    /** What letting go here would do without a flick; the same rule as [endDrag] (see [DropRules.hint]). */
+    private fun hintFor(held: Drag.OrbDrag, p: MutableVec3): DropHint? {
         val (a, b) = inViewPlane(p.x, p.y, p.z)
-        val distance = length(a, b, 0f)
-        return when {
-            distance <= CAPTURE_RADIUS -> DropHint.OPEN
-            distance >= FLING_RADIUS && canSnooze(held.agentId) -> DropHint.SNOOZE
-            distance >= FLING_RADIUS && canClear(held.agentId) -> DropHint.CLEAR
-            else -> null
+        val id = held.agentId
+        return when (DropRules.hint(length(a, b, 0f), moved(held, p), canSnooze(id), canClear(id))) {
+            DropAction.OPEN -> DropHint.OPEN
+            DropAction.SNOOZE -> DropHint.SNOOZE
+            DropAction.CLEAR -> DropHint.CLEAR
+            DropAction.NONE -> null
         }
     }
 
@@ -1237,7 +1393,7 @@ class OrbitScene {
     }
 
     /** How far the held orb has travelled since it was picked up; tiny drags are not drops. */
-    private fun moved(held: Drag.OrbDrag, p: Vector3): Float =
+    private fun moved(held: Drag.OrbDrag, p: MutableVec3): Float =
         length(p.x - held.start.x, p.y - held.start.y, p.z - held.start.z)
 
     private fun canSnooze(agentId: String): Boolean =
@@ -1361,6 +1517,7 @@ class OrbitScene {
         messagePanel = null
         coreLabel = null
         root?.destroy(true)
+        OrbitEntities.changed()
         root = null
         spin = null
         spinState = null
@@ -1417,17 +1574,7 @@ class OrbitScene {
         /** A cue that raced ahead of its orb is still worth playing this long after it arrived. */
         private const val PENDING_SECONDS = 3.0
 
-        /** Drop an orb this close to the core, as the user sees it (scene meters), to open it. */
-        private const val CAPTURE_RADIUS = 0.06f
-        /** A held orb must travel at least this far before letting go means anything. */
-        private const val MIN_TRAVEL = 0.04f
-        /** Beyond the outer ring, letting go snoozes a waiting agent... */
-        private const val FLING_RADIUS = 0.25f
-        /** ...as does a quick outward flick past the middle ring. */
-        private const val FLING_MIN_RADIUS = 0.15f
-        private const val FLING_SPEED = 0.35f
-        private const val DRAG_LIMIT_XZ = 0.28f
-        private const val DRAG_LIMIT_Y = 0.23f
+        // Drop and drag thresholds live in core/DropRules.
         private const val SPIN_DEGREES_PER_METER = 600f
         private const val MAX_SPIN_SPEED = 360f
 
