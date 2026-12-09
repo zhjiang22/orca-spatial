@@ -2,6 +2,7 @@ package com.example.orcaspatial.p56f38d9d.data
 
 import android.content.Context
 import com.example.orcaspatial.p56f38d9d.core.NavigationPolicy
+import com.example.orcaspatial.p56f38d9d.core.PairingLinks
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -51,9 +52,10 @@ class ServerStore(context: Context) {
         private const val KEY_RECENT = "recent"
         private const val MAX_RECENT = 6
 
-        /** Only plain http(s) URLs without query or fragment are ever persisted. */
-        fun isSafeHomeUrl(url: String): Boolean =
-            (url.startsWith("http://") || url.startsWith("https://")) && !url.contains('#') && !url.contains('?') &&
-                NavigationPolicy.originOf(url) != null
+        /**
+         * Only plain http(s) URLs without query or fragment are ever persisted. The same rule
+         * applies to the server a "New window" hands over ([PairingLinks.homeTarget]).
+         */
+        fun isSafeHomeUrl(url: String): Boolean = PairingLinks.homeTarget(url) != null
     }
 }

@@ -3,6 +3,8 @@ package com.example.orcaspatial.p56f38d9d.core
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URLDecoder
@@ -98,6 +100,77 @@ class PairingLinksTest {
         // encodeURIComponent("orca://pair?code=a-b_c.d~e") === "orca%3A%2F%2Fpair%3Fcode%3Da-b_c.d~e"
         assertEquals("orca%3A%2F%2Fpair%3Fcode%3Da-b_c.d~e", PairingLinks.encodeUriComponent("orca://pair?code=a-b_c.d~e"))
         assertEquals("%E4%BD%A0%20!'()*", PairingLinks.encodeUriComponent("你 !'()*"))
+    }
+
+    @Test
+    fun afterPairingOnlyTheHomeUrlRemains() {
+        val c = code(runtimeOffer)
+        val linked = target("orca://pair?code=$c")
+        val paired = linked.withoutPairing()
+        assertEquals("http://192.168.1.5:6768/web-index.html", paired.loadUrl)
+        assertEquals(linked.homeUrl, paired.homeUrl)
+        assertEquals(linked.origin, paired.origin)
+        assertFalse(paired.carriesPairing)
+        assertFalse(paired.loadUrl.contains(c))
+        // Pairing in the query (some copied links) is dropped too.
+        val queried = target("http://10.0.2.2:6790/web-index.html?code=$c#pairing=x").withoutPairing()
+        assertEquals("http://10.0.2.2:6790/web-index.html", queried.loadUrl)
+        assertFalse(queried.carriesPairing)
+    }
+
+    @Test
+    fun targetsWithoutPairingStayAsTheyAre() {
+        val plain = target("192.168.1.5:6768")
+        assertSame(plain, plain.withoutPairing())
+        // A fragment that is not a pairing link (an Orca Web route) is not a credential.
+        val routed = target("http://devbox:6768/web-index.html#/worktree/1")
+        assertFalse(routed.carriesPairing)
+        assertSame(routed, routed.withoutPairing())
+        val paired = target("orca://pair?code=${code(runtimeOffer)}").withoutPairing()
+        assertSame(paired, paired.withoutPairing())
+    }
+
+    @Test
+    fun targetNeverPrintsTheLink() {
+        val c = code(runtimeOffer)
+        val text = target("orca://pair?code=$c").toString()
+        assertFalse(text.contains(c))
+        assertFalse(text.contains("#pairing"))
+        assertTrue(text.contains("http://192.168.1.5:6768"))
+    }
+
+    @Test
+    fun homeTargetAcceptsOnlyPlainHomeUrls() {
+        val home = PairingLinks.homeTarget("http://10.0.2.2:6790/web-index.html")
+        assertEquals("http://10.0.2.2:6790/web-index.html", home?.loadUrl)
+        assertEquals("http://10.0.2.2:6790", home?.origin)
+        assertEquals(false, home?.carriesPairing)
+        assertEquals("https://box.example.com/orca/web-index.html", PairingLinks.homeTarget("https://box.example.com/orca/web-index.html")?.homeUrl)
+        val c = code(runtimeOffer)
+        listOf(
+            "http://10.0.2.2:6790/web-index.html#pairing=orca%3A%2F%2Fpair%3Fcode%3D$c",
+            "http://10.0.2.2:6790/web-index.html#/route",
+            "http://10.0.2.2:6790/web-index.html?code=$c",
+            "orca://pair?code=$c",
+            c,
+            "ws://10.0.2.2:6790",
+            "192.168.1.5:6768",
+            "javascript:alert(1)",
+            "http://",
+            "",
+        ).forEach { assertNull(it, PairingLinks.homeTarget(it)) }
+    }
+
+    @Test
+    fun carriesPairingSpotsEveryCredentialForm() {
+        val c = code(runtimeOffer)
+        assertTrue(PairingLinks.carriesPairing("http://10.0.2.2:6790/web-index.html#pairing=orca%3A%2F%2Fpair%3Fcode%3D$c"))
+        assertTrue(PairingLinks.carriesPairing("http://10.0.2.2:6790/web-index.html?pairing=$c"))
+        assertTrue(PairingLinks.carriesPairing("orca://pair?code=$c"))
+        assertTrue(PairingLinks.carriesPairing(c))
+        assertFalse(PairingLinks.carriesPairing("http://10.0.2.2:6790/web-index.html"))
+        assertFalse(PairingLinks.carriesPairing("http://10.0.2.2:6790/web-index.html#/route"))
+        assertFalse(PairingLinks.carriesPairing(""))
     }
 }
 

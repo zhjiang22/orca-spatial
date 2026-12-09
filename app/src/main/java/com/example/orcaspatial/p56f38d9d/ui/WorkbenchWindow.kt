@@ -1,12 +1,17 @@
 package com.example.orcaspatial.p56f38d9d.ui
 
+import android.content.res.Resources
 import android.net.Uri
+import android.os.Bundle
+import android.util.Log
 import android.view.View
+import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +46,7 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionCue
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.BridgeMessage
 import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
+import com.example.orcaspatial.p56f38d9d.core.FilePickerTypes
 import com.example.orcaspatial.p56f38d9d.core.PairingInterpretation
 import com.example.orcaspatial.p56f38d9d.core.PairingLinks
 import com.example.orcaspatial.p56f38d9d.core.WorkbenchTarget
@@ -59,11 +66,13 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.windows.AlertDialog
 import com.pico.spatial.ui.design.windows.LocalSnackbarHostState
 import com.pico.spatial.ui.design.windows.SnackbarDuration
+import com.pico.spatial.ui.design.windows.SnackbarHostState
 import com.pico.spatial.ui.design.windows.SnackbarResult
 import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -77,21 +86,32 @@ object Containers {
     const val WORKBENCH_EXTRA = "OrcaWorkbenchExtra"
     const val AGENT_ORBIT = "OrcaAgentOrbit"
     const val ORBIT_TAG = "orbit"
+    /** Bundle key for [WORKBENCH_EXTRA]: home URL of the opener's server, never a pairing link. */
+    const val EXTRA_HOME_URL = "orca.homeUrl"
 }
 
 /**
  * Content of a Workbench window: the connect page until a server is chosen, then Orca Web.
  * [isPrimary] marks the launcher window; it consumes deep links and owns non-spatial sound cues.
+ * [openHomeUrl] is the server of the Workbench that opened this one with "New window", if any.
  */
 @Composable
-fun WorkbenchWindow(isPrimary: Boolean) {
+fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
     val context = LocalContext.current
     val store = remember { ServerStore(context) }
     var recent by remember { mutableStateOf(store.recent()) }
     var target by remember {
+        // The opener's server, else the last one paired: home URLs only, validated like stored ones.
         mutableStateOf(
-            store.lastUsed()?.let { (PairingLinks.interpret(it.homeUrl) as? PairingInterpretation.Target)?.target },
+            openHomeUrl?.let(PairingLinks::homeTarget) ?: store.lastUsed()?.let { PairingLinks.homeTarget(it.homeUrl) },
         )
+    }
+    // Bumped for every server or link the user picks, so each one loads afresh (even the same link
+    // again). Dropping the pairing link once paired keeps it: the WebView and the page stay.
+    var connection by remember { mutableIntStateOf(0) }
+    val connect: (WorkbenchTarget?) -> Unit = { next ->
+        target = next
+        connection++
     }
     val navigator = LocalSpatialNavigator.current
     val openOrbit = { navigator.openWindowContainer(Containers.AGENT_ORBIT, tag = Containers.ORBIT_TAG) }
@@ -104,8 +124,10 @@ fun WorkbenchWindow(isPrimary: Boolean) {
     val sighted by containerState.isSighted
     val focused by containerState.isFocused
     val connected = target != null
-    LaunchedEffect(windowId, sighted, focused, connected) {
-        AgentHub.updateWorkbench(windowId, WorkbenchPresence(isPrimary, connected, sighted, focused))
+    // The server too: "open" requests go only to a window showing the agent's server.
+    val origin = target?.origin
+    LaunchedEffect(windowId, sighted, focused, origin) {
+        AgentHub.updateWorkbench(windowId, WorkbenchPresence(isPrimary, origin != null, sighted, focused, origin))
     }
     DisposableEffect(windowId) { onDispose { AgentHub.removeWorkbench(windowId) } }
 
@@ -122,7 +144,7 @@ fun WorkbenchWindow(isPrimary: Boolean) {
             ConfirmLinkDialog(
                 origin = candidate.origin,
                 onOpen = {
-                    target = candidate
+                    connect(candidate)
                     proposed = null
                 },
                 onCancel = { proposed = null },
@@ -142,7 +164,7 @@ fun WorkbenchWindow(isPrimary: Boolean) {
         if (current == null) {
             ConnectPage(
                 recent = recent,
-                onConnect = { target = it },
+                onConnect = connect,
                 onForget = {
                     store.forget(it.homeUrl)
                     recent = store.recent()
@@ -155,15 +177,20 @@ fun WorkbenchWindow(isPrimary: Boolean) {
         } else {
             OrcaWebWorkbench(
                 target = current,
+                connection = connection,
                 windowId = windowId,
                 isPrimary = isPrimary,
                 reloadRequests = reloadRequests,
-                onPaired = { homeUrl ->
+                onPaired = { pairedConnection, homeUrl ->
                     // Only servers the user actually paired with are remembered and reopened.
                     store.remember(homeUrl)
                     recent = store.recent()
+                    // Orca Web keeps the pairing now, and the link's device token is a long-lived
+                    // secret: keep only the address, which retry, crash recovery and reload use.
+                    // A hello from an older connection's page must not touch a newer link.
+                    if (pairedConnection == connection) target = target?.withoutPairing()
                 },
-                onChangeServer = { target = null },
+                onChangeServer = { connect(null) },
             )
         }
     }
@@ -183,9 +210,14 @@ fun WorkbenchWindow(isPrimary: Boolean) {
         onOrbitOpenChange = { open ->
             if (open) openOrbit() else navigator.closeWindowContainer(Containers.AGENT_ORBIT, Containers.ORBIT_TAG)
         },
-        onNewWindow = { navigator.openWindowContainer(Containers.WORKBENCH_EXTRA, tag = "wb-" + UUID.randomUUID()) },
+        onNewWindow = {
+            // The new window opens this window's server: its home URL, never the pairing link.
+            val data = Bundle()
+            target?.let { data.putString(Containers.EXTRA_HOME_URL, it.homeUrl) }
+            navigator.openWindowContainer(Containers.WORKBENCH_EXTRA, "wb-" + UUID.randomUUID(), data)
+        },
         onReload = { reloadRequests++ },
-        onServers = { target = null },
+        onServers = { connect(null) },
     )
 }
 
@@ -211,10 +243,11 @@ private fun ConfirmLinkDialog(origin: String, onOpen: () -> Unit, onCancel: () -
 @Composable
 private fun OrcaWebWorkbench(
     target: WorkbenchTarget,
+    connection: Int,
     windowId: String,
     isPrimary: Boolean,
     reloadRequests: Int,
-    onPaired: (String) -> Unit,
+    onPaired: (connection: Int, homeUrl: String) -> Unit,
     onChangeServer: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -222,24 +255,32 @@ private fun OrcaWebWorkbench(
     var page by remember { mutableStateOf<PageState>(PageState.Idle) }
     var everReady by remember { mutableStateOf(false) }
     val onPairedState = rememberUpdatedState(onPaired)
+    // Read when a WebView loads; effects hold this state rather than the link itself, and once
+    // paired it no longer carries the link, so a retry or crash recovery loads the home URL.
+    val currentTarget = rememberUpdatedState(target)
     val bridgeScript = remember { context.assets.open("orca-bridge.js").bufferedReader().use { it.readText() } }
     val fileChooser = rememberFileChooser()
+    val notices = rememberUpdatedState(rememberNotices())
 
-    // A new WebView per target (a new pairing link for the same server must load too) and per
-    // crash recovery; never reuse a dead renderer.
-    key(target.loadUrl, generation) {
+    // A new WebView per connection (a new pairing link for the same server must load too) and per
+    // retry or crash recovery; never reuse a dead renderer. Dropping the pairing link once paired
+    // keeps the connection, so it neither recreates the WebView nor reloads the page.
+    key(connection, generation) {
         // Each WebView is its own status source; the hub follows one source at a time.
         val sourceId = remember { "src-" + UUID.randomUUID() }
+        val origin = target.origin
+        val homeUrl = target.homeUrl
+        val carriesPairing = target.carriesPairing
         val controller = remember {
             WorkbenchWebView(
                 context = context,
-                inAppOrigins = setOf(target.origin),
+                inAppOrigins = setOf(origin),
                 bridgeScript = bridgeScript,
                 listener = object : WorkbenchWebView.Listener {
                     override fun onPageState(state: PageState) {
                         page = state
                         when {
-                            state is PageState.Ready && state.url.startsWith(target.homeUrl.substringBefore("#")) -> {
+                            state is PageState.Ready && state.url.startsWith(homeUrl) -> {
                                 everReady = true
                                 AgentHub.onWorkbenchLoaded()
                             }
@@ -252,7 +293,7 @@ private fun OrcaWebWorkbench(
                         if (!isMainFrame) return
                         // The bridge says hello only once Orca Web has a paired runtime.
                         if (message.length < HELLO_MAX_CHARS && BridgeProtocol.parse(message, 0L) == BridgeMessage.Hello) {
-                            onPairedState.value(target.homeUrl)
+                            onPairedState.value(connection, homeUrl)
                         }
                         AgentHub.onBridgeMessage(sourceId, message)
                     }
@@ -261,24 +302,41 @@ private fun OrcaWebWorkbench(
                         callback: ValueCallback<Array<Uri>>,
                         params: WebChromeClient.FileChooserParams,
                     ): Boolean = fileChooser.open(callback, params)
+
+                    override fun onUnsupportedDownload() = notices.value.show(R.string.workbench_download_unsupported)
                 },
             )
         }
         DisposableEffect(controller) {
+            // Before the page loads: "open" requests reach the window showing the owner's server.
+            AgentHub.registerSource(sourceId, origin)
             everReady = false
-            controller.load(target.loadUrl)
+            controller.load(currentTarget.value.loadUrl)
             onDispose {
                 AgentHub.releaseSource(sourceId)
+                AgentHub.unregisterSource(sourceId)
                 controller.destroy()
             }
         }
+        // Paired: the WebView forgets the pairing link as well (its reload falls back to the home URL).
+        LaunchedEffect(controller, carriesPairing) {
+            if (!carriesPairing) controller.forgetPairingLink(homeUrl)
+        }
+        // Only presses after this WebView was created: a new WebView loads fresh anyway.
+        val reloadsBefore = remember { reloadRequests }
         LaunchedEffect(controller, reloadRequests) {
-            if (reloadRequests > 0) controller.reload()
+            if (reloadRequests != reloadsBefore) controller.reload()
         }
         LaunchedEffect(controller) {
             AgentHub.focus.collect { request ->
                 if (request.windowId == windowId || (request.windowId == null && isPrimary)) {
-                    controller.evaluate("window.__orcaSpatial && window.__orcaSpatial.focusWorktree(${JSONObject.quote(request.worktreeId)})")
+                    val worktree = JSONObject.quote(request.worktreeId)
+                    controller.evaluate("!!(window.__orcaSpatial && window.__orcaSpatial.focusWorktree($worktree))") { result ->
+                        // The outcome only: worktree ids stay out of the log.
+                        val found = result == "true"
+                        Log.i(WorkbenchWebView.TAG, "Focus in Workbench: " + if (found) "ok" else "not found")
+                        if (!found) notices.value.show(R.string.workbench_focus_missing, R.string.workbench_focus_missing_hint)
+                    }
                 }
             }
         }
@@ -320,6 +378,27 @@ private fun OrcaWebWorkbench(
         is PageState.Loading -> if (!everReady) LoadingOverlay()
         else -> Unit
     }
+}
+
+/** Short notices in this window's snackbar, from callbacks outside composition. */
+private class Notices(
+    private val snackbar: SnackbarHostState,
+    private val scope: CoroutineScope,
+    private val resources: Resources,
+) {
+    fun show(@StringRes message: Int, @StringRes description: Int? = null) {
+        scope.launch {
+            snackbar.show(message = resources.getString(message), description = description?.let(resources::getString).orEmpty())
+        }
+    }
+}
+
+@Composable
+private fun rememberNotices(): Notices {
+    val snackbar = LocalSnackbarHostState.current
+    val scope = rememberCoroutineScope()
+    val resources = LocalContext.current.resources
+    return remember(snackbar, scope, resources) { Notices(snackbar, scope, resources) }
 }
 
 /** Larger messages are snapshots, never the bridge's hello; skip parsing them twice. */
@@ -419,7 +498,9 @@ private const val NUDGE_SHOW_MILLIS = 8_000L
 
 /** Bridges WebView `<input type=file>` to the system document picker. */
 private class FileChooser {
-    var launcher: ActivityResultLauncher<Array<String>>? = null
+    /** Launchers for an `<input>` without and with `multiple`. */
+    var single: ActivityResultLauncher<Array<String>>? = null
+    var multiple: ActivityResultLauncher<Array<String>>? = null
     private var pending: ValueCallback<Array<Uri>>? = null
 
     fun deliver(uris: List<Uri>) {
@@ -428,11 +509,15 @@ private class FileChooser {
     }
 
     fun open(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
-        val target = launcher ?: return false
+        val many = params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        val target = (if (many) multiple else single) ?: return false
         // Orca Web waits for change/cancel; always answer the previous request before a new one.
         pending?.onReceiveValue(null)
         pending = callback
-        val types = params.acceptTypes.filter { it.isNotBlank() }.ifEmpty { listOf("*/*") }
+        // The picker takes MIME types only; `accept` may also list extensions such as ".png".
+        val types = FilePickerTypes.mimeTypes(params.acceptTypes.orEmpty().toList()) { extension ->
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        }
         return runCatching { target.launch(types.toTypedArray()) }.onFailure { deliver(emptyList()) }.isSuccess
     }
 
@@ -447,15 +532,22 @@ private fun rememberFileChooser(): FileChooser {
     val activity = LocalContext.current as? ComponentActivity
     val chooser = remember { FileChooser() }
     DisposableEffect(activity) {
-        val registration = activity?.activityResultRegistry?.register(
-            "orca-file-chooser-" + UUID.randomUUID(),
-            ActivityResultContracts.OpenMultipleDocuments(),
-        ) { uris -> chooser.deliver(uris) }
-        chooser.launcher = registration
+        val registry = activity?.activityResultRegistry
+        val key = "orca-file-chooser-" + UUID.randomUUID()
+        val single = registry?.register("$key-one", ActivityResultContracts.OpenDocument()) { uri ->
+            chooser.deliver(listOfNotNull(uri))
+        }
+        val multiple = registry?.register("$key-many", ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            chooser.deliver(uris)
+        }
+        chooser.single = single
+        chooser.multiple = multiple
         onDispose {
             chooser.cancelPending()
-            registration?.unregister()
-            chooser.launcher = null
+            single?.unregister()
+            multiple?.unregister()
+            chooser.single = null
+            chooser.multiple = null
         }
     }
     return chooser

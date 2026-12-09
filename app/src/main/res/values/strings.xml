@@ -30,6 +30,9 @@
     <string name="workbench_crashed_body">The web renderer closed unexpectedly. Your agents keep running on the computer.</string>
     <string name="workbench_retry">Retry</string>
     <string name="workbench_change_server">Change server</string>
+    <string name="workbench_focus_missing">Couldn\'t find this workspace in Orca\'s sidebar</string>
+    <string name="workbench_focus_missing_hint">It may be in a collapsed group or filtered out. Open it from the sidebar.</string>
+    <string name="workbench_download_unsupported">This version can\'t download files yet</string>
 
     <!-- Toolbar -->
     <string name="toolbar_orbit">Agent Orbit</string>

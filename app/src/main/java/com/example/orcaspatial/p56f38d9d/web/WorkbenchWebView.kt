@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.util.Log
 import android.view.ViewGroup
@@ -24,10 +26,15 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.orcaspatial.p56f38d9d.BuildConfig
+import com.example.orcaspatial.p56f38d9d.core.DownloadDecision
 import com.example.orcaspatial.p56f38d9d.core.NavigationDecision
 import com.example.orcaspatial.p56f38d9d.core.NavigationPolicy
+import com.example.orcaspatial.p56f38d9d.core.PairingLinks
 
-/** What the Workbench chrome shows about the hosted page. */
+/**
+ * What the Workbench chrome shows about the hosted page. URLs come without query or fragment:
+ * a pairing link keeps its credential there, and these states outlive the pairing.
+ */
 sealed interface PageState {
     data object Idle : PageState
     data class Loading(val url: String, val progress: Int) : PageState
@@ -45,6 +52,7 @@ sealed interface PageState {
  * - The native bridge is registered with [WebViewCompat.addWebMessageListener] for the same
  *   origins only, so iframes from other origins (dev-server previews, docs) cannot reach it.
  * - No file/content access; Orca's own end-to-end pairing crypto stays entirely in the page.
+ * - Once Orca Web has paired ([forgetPairingLink]), nothing here loads the pairing link again.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class WorkbenchWebView(
@@ -58,11 +66,19 @@ class WorkbenchWebView(
         fun onPageState(state: PageState)
         fun onBridgeMessage(message: String, sourceOrigin: String, isMainFrame: Boolean)
         fun onShowFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
+        /** The page started a download this version cannot save (made in the page, or not a web URL). */
+        fun onUnsupportedDownload() {}
     }
 
     val webView: WebView = WebView(context)
     private var destroyed = false
+    /** What [reload] loads when the WebView has no page; the home URL once paired. */
     private var lastUrl: String = ""
+    /** Set by [forgetPairingLink]: no pairing link is loaded again. */
+    private var pairingLinkForgotten = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    /** Throwaway WebViews resolving window.open() targets, until they are destroyed. */
+    private val popupProbes = HashSet<WebView>()
     /**
      * The current main-frame navigation failed. WebView still reports progress and "finished" for
      * its own error page afterwards; those must not turn the failure back into Loading/Ready.
@@ -80,7 +96,7 @@ class WorkbenchWebView(
         webView.isFocusableInTouchMode = true
         webView.webViewClient = Client()
         webView.webChromeClient = Chrome()
-        webView.setDownloadListener { url, _, _, _, _ -> openExternally(url) }
+        webView.setDownloadListener { url, _, _, _, _ -> onDownload(url) }
         installBridge(bridgeScript)
     }
 
@@ -124,26 +140,68 @@ class WorkbenchWebView(
     fun load(url: String) {
         if (destroyed) return
         lastUrl = url
-        listener.onPageState(PageState.Loading(url, 0))
+        listener.onPageState(PageState.Loading(withoutSecrets(url), 0))
         webView.loadUrl(url)
+    }
+
+    /**
+     * The Workbench no longer holds a pairing link: Orca Web has paired and keeps the credential
+     * itself (or the target never carried one). Forget the link this view was loaded with, so
+     * [reload] never submits it again and falls back to [homeUrl]. The current page stays as it is.
+     */
+    fun forgetPairingLink(homeUrl: String) {
+        if (destroyed) return
+        pairingLinkForgotten = true
+        if (PairingLinks.carriesPairing(lastUrl)) lastUrl = homeUrl
     }
 
     fun reload() {
         if (destroyed) return
-        if (webView.url.isNullOrEmpty() && lastUrl.isNotEmpty()) load(lastUrl) else webView.reload()
+        val current = webView.url
+        when {
+            current.isNullOrEmpty() -> if (lastUrl.isNotEmpty()) load(lastUrl)
+            // Orca Web erases the fragment after reading it; if it has not, never submit it again.
+            pairingLinkForgotten && PairingLinks.carriesPairing(current) -> load(lastUrl)
+            else -> webView.reload()
+        }
     }
 
-    fun evaluate(script: String) {
-        if (!destroyed) webView.evaluateJavascript(script, null)
+    /** Runs [script] in the page; [onResult] gets its JSON-encoded result (`"null"` for undefined). */
+    fun evaluate(script: String, onResult: ((String?) -> Unit)? = null) {
+        if (destroyed) return
+        webView.evaluateJavascript(script, onResult?.let { callback -> ValueCallback<String> { if (!destroyed) callback(it) } })
     }
 
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
+        popupProbes.toList().forEach(::destroyProbe)
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.stopLoading()
         webView.webChromeClient = null
         webView.destroy()
+    }
+
+    private fun onDownload(url: String) {
+        // Only the decision is logged, never the URL.
+        when (NavigationPolicy.decideDownload(url, inAppOrigins)) {
+            DownloadDecision.SYSTEM -> openExternally(url)
+            DownloadDecision.UNSUPPORTED -> {
+                Log.i(TAG, "Download made in the page: not supported in this version")
+                listener.onUnsupportedDownload()
+            }
+            DownloadDecision.BLOCK -> {
+                Log.w(TAG, "Blocked a download with a disallowed URL")
+                listener.onUnsupportedDownload()
+            }
+        }
+    }
+
+    private fun destroyProbe(probe: WebView) {
+        if (!popupProbes.remove(probe)) return
+        probe.stopLoading()
+        probe.destroy()
     }
 
     private fun openExternally(url: String) {
@@ -176,17 +234,17 @@ class WorkbenchWebView(
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             mainFrameFailed = false
-            listener.onPageState(PageState.Loading(url, view.progress))
+            listener.onPageState(PageState.Loading(withoutSecrets(url), view.progress))
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (!mainFrameFailed) listener.onPageState(PageState.Ready(url, view.title.orEmpty()))
+            if (!mainFrameFailed) listener.onPageState(PageState.Ready(withoutSecrets(url), view.title.orEmpty()))
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame) {
                 mainFrameFailed = true
-                listener.onPageState(PageState.Failed(request.url.toString(), error.description?.toString().orEmpty()))
+                listener.onPageState(PageState.Failed(withoutSecrets(request.url.toString()), error.description?.toString().orEmpty()))
             }
         }
 
@@ -194,7 +252,10 @@ class WorkbenchWebView(
             if (request.isForMainFrame && response.statusCode >= 400) {
                 mainFrameFailed = true
                 listener.onPageState(
-                    PageState.Failed(request.url.toString(), "HTTP ${response.statusCode} ${response.reasonPhrase.orEmpty()}".trim()),
+                    PageState.Failed(
+                        withoutSecrets(request.url.toString()),
+                        "HTTP ${response.statusCode} ${response.reasonPhrase.orEmpty()}".trim(),
+                    ),
                 )
             }
         }
@@ -209,11 +270,15 @@ class WorkbenchWebView(
 
     private inner class Chrome : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
-            if (newProgress < 100 && !mainFrameFailed) listener.onPageState(PageState.Loading(view.url ?: lastUrl, newProgress))
+            if (newProgress < 100 && !mainFrameFailed) {
+                listener.onPageState(PageState.Loading(withoutSecrets(view.url ?: lastUrl), newProgress))
+            }
         }
 
         override fun onReceivedTitle(view: WebView, title: String?) {
-            if (view.progress >= 100 && !mainFrameFailed) listener.onPageState(PageState.Ready(view.url ?: lastUrl, title.orEmpty()))
+            if (view.progress >= 100 && !mainFrameFailed) {
+                listener.onPageState(PageState.Ready(withoutSecrets(view.url ?: lastUrl), title.orEmpty()))
+            }
         }
 
         override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
@@ -230,19 +295,34 @@ class WorkbenchWebView(
             fileChooserParams: FileChooserParams,
         ): Boolean = listener.onShowFileChooser(filePathCallback, fileChooserParams)
 
-        /** window.open(): resolve the target URL in a throwaway WebView, then apply the policy. */
+        /**
+         * window.open(): resolve the target URL in a throwaway WebView, then apply the policy. The
+         * probe is destroyed after its first navigation, or after [POPUP_PROBE_MILLIS] when the page
+         * opens a window without a URL or never navigates it. Destruction is posted: a WebView must
+         * not be destroyed inside its own callback.
+         */
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            if (!isUserGesture) return false
+            if (!isUserGesture || destroyed) return false
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
             val probe = WebView(view.context)
+            popupProbes += probe
+            val release = Runnable { destroyProbe(probe) }
             probe.webViewClient = object : WebViewClient() {
+                private var resolved = false
+
                 override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
-                    val url = request.url.toString()
-                    if (NavigationPolicy.decide(url, inAppOrigins) != NavigationDecision.BLOCK) openExternally(url)
-                    v.destroy()
+                    if (!resolved) {
+                        resolved = true
+                        val url = request.url.toString()
+                        if (NavigationPolicy.decide(url, inAppOrigins) != NavigationDecision.BLOCK) openExternally(url)
+                        mainHandler.removeCallbacks(release)
+                        mainHandler.post(release)
+                    }
                     return true
                 }
             }
-            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            // Not probe.postDelayed: a View that is never attached would hold the runnable forever.
+            mainHandler.postDelayed(release, POPUP_PROBE_MILLIS)
             transport.webView = probe
             resultMsg.sendToTarget()
             return true
@@ -254,10 +334,16 @@ class WorkbenchWebView(
         const val WEB_CONSOLE_TAG = "OrcaWebConsole"
         const val BRIDGE_OBJECT = "OrcaSpatialHost"
 
+        /** How long a window.open() probe may wait for its first navigation. */
+        const val POPUP_PROBE_MILLIS = 15_000L
+
         private val FRAGMENT = Regex("#[^\\s\"'<>]+")
 
         /** Replaces every `#fragment` in [text]; Orca pairing links keep their credential there. */
         fun redactFragments(text: String): String = FRAGMENT.replace(text, "#…")
+
+        /** [url] without fragment or query, where pairing links keep their credential. */
+        fun withoutSecrets(url: String): String = url.substringBefore('#').substringBefore('?')
 
         /** WebView origin rules reject explicit default ports, so normalize `:80`/`:443` away. */
         fun stripDefaultPort(origin: String): String = when {

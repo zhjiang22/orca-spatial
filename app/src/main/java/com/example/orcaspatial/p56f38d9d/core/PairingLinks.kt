@@ -8,7 +8,10 @@ import java.util.Base64
 
 /** The Workbench destination derived from whatever the user pasted or a deep link carried. */
 data class WorkbenchTarget(
-    /** URL to load, possibly carrying a one-time pairing fragment. Never persist or log it. */
+    /**
+     * URL to load, possibly carrying Orca's pairing offer in its fragment. The offer holds a
+     * long-lived device token: never persist or log it, and drop it once paired ([withoutPairing]).
+     */
     val loadUrl: String,
     /** Same page without query/fragment: safe to persist and reload once paired. */
     val homeUrl: String,
@@ -16,7 +19,16 @@ data class WorkbenchTarget(
     val origin: String,
     /** True when [loadUrl] carries pairing credentials for Orca Web to consume. */
     val carriesPairing: Boolean,
-)
+) {
+    /**
+     * The same server without the pairing credential. Once Orca Web has paired it keeps the
+     * credential itself, so a retry, crash recovery or reload only needs [homeUrl].
+     */
+    fun withoutPairing(): WorkbenchTarget = if (carriesPairing) copy(loadUrl = homeUrl, carriesPairing = false) else this
+
+    /** Leaves out [loadUrl], which may carry the pairing credential. */
+    override fun toString(): String = "WorkbenchTarget(origin=$origin, homeUrl=$homeUrl, carriesPairing=$carriesPairing)"
+}
 
 sealed interface PairingInterpretation {
     data class Target(val target: WorkbenchTarget) : PairingInterpretation
@@ -118,6 +130,20 @@ object PairingLinks {
         }
         return target(home + suffix, home, carries)
     }
+
+    /**
+     * The target for a server address the app keeps or hands between windows: a plain http(s)
+     * home URL without query or fragment, never a pairing link. Null for anything else.
+     */
+    fun homeTarget(homeUrl: String): WorkbenchTarget? {
+        if (!homeUrl.startsWith("http://") && !homeUrl.startsWith("https://")) return null
+        if (homeUrl.contains('#') || homeUrl.contains('?')) return null
+        val target = (interpret(homeUrl) as? PairingInterpretation.Target)?.target ?: return null
+        return target.takeIf { !it.carriesPairing }
+    }
+
+    /** Whether [url] carries pairing credentials: a pairing fragment or query, an access link or a bare code. */
+    fun carriesPairing(url: String): Boolean = (interpret(url) as? PairingInterpretation.Target)?.target?.carriesPairing == true
 
     /** Mirrors Orca's `webClientPathForEndpoint`. */
     fun webClientPathForEndpoint(pathname: String?): String =

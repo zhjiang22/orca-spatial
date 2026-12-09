@@ -33,6 +33,32 @@ class NavigationPolicyTest {
     }
 
     @Test
+    fun webDownloadsGoToTheSystem() {
+        assertEquals(DownloadDecision.SYSTEM, NavigationPolicy.decideDownload("https://github.com/stablyai/orca/archive/main.zip", origins))
+        assertEquals(DownloadDecision.SYSTEM, NavigationPolicy.decideDownload("http://192.168.1.20:6768/export/log.txt", origins))
+        assertEquals(DownloadDecision.SYSTEM, NavigationPolicy.decideDownload("  HTTPS://example.com/a.pdf ", origins))
+    }
+
+    @Test
+    fun pageMadeDownloadsAreReportedNotDropped() {
+        listOf(
+            "blob:http://192.168.1.20:6768/6f1c0e2a-3b9d-4c55-9a1e-2f8d7c6b5a40",
+            "data:text/plain;base64,SGVsbG8=",
+            "DATA:text/csv,a,b",
+            // java.net.URI rejects this one; it is still a page-made download.
+            "data:text/plain,hello world",
+        ).forEach { assertEquals(it, DownloadDecision.UNSUPPORTED, NavigationPolicy.decideDownload(it, origins)) }
+    }
+
+    @Test
+    fun otherDownloadsAreBlocked() {
+        listOf(
+            "javascript:alert(1)", "file:///sdcard/x.html", "content://x/y", "intent://scan#Intent;end",
+            "mailto:dev@example.com", "ftp://example.com/a.zip", "http://", "not a url", "",
+        ).forEach { assertEquals(it, DownloadDecision.BLOCK, NavigationPolicy.decideDownload(it, origins)) }
+    }
+
+    @Test
     fun originNormalization() {
         assertEquals("https://example.com:443", NavigationPolicy.originOf("https://Example.com/a?b"))
         assertEquals("http://example.com:80", NavigationPolicy.originOf("http://example.com"))
