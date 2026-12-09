@@ -283,8 +283,11 @@ object AgentHub {
             adopt(next)
         } else {
             // Nothing live any more: say so instead of showing the last server's agents as live.
-            tracker.reset()
-            policy.reset()
+            if (!demoEnabled.value) {
+                // (In preview mode the ladder follows the sample agents, which carry on.)
+                tracker.reset()
+                policy.reset()
+            }
             pendingClears.clear()
             liveSnapshot.value = AgentSnapshot.EMPTY
             linkState.value = LiveLinkState.Offline

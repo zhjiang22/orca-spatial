@@ -195,6 +195,23 @@ class AgentHubTest {
         assertTrue(request.sample)
     }
 
+    @Test
+    fun losingTheLiveSourceLeavesTheSampleLadderAlone() {
+        val nudges = hub.record(AgentHub.nudges)
+        snapshot(A, Row("a1", WORKING))
+        AgentHub.setDemo(true)
+        hub.advance(20_000) // "Fix checkout rounding bug" has waited since second 15
+        assertEquals(AttentionLevel.NOTICE, attentionOf(CHECKOUT).level)
+
+        AgentHub.releaseSource(A) // its Workbench closed; the preview goes on
+        assertTrue(AgentHub.demo.value)
+        assertEquals(LiveLinkState.Offline, AgentHub.link.value)
+        hub.advance(1_000)
+        assertEquals("it keeps its place on the ladder", AttentionLevel.NOTICE, attentionOf(CHECKOUT).level)
+        hub.advance(39_000) // its pop-up is due at second 60
+        assertEquals(listOf(CHECKOUT), nudges.map { it.nudge.agentId })
+    }
+
     // --- 4. Link health -------------------------------------------------------------------------
 
     @Test
