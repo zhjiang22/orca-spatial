@@ -63,6 +63,8 @@ dependencies {
     testImplementation(libs.junit)
     // Android's org.json is a stub on the JVM; use the real implementation for bridge parsing tests.
     testImplementation(libs.org.json)
+    // Virtual time for AgentHub's timers (data/AgentHubTest).
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 configurations.all {
