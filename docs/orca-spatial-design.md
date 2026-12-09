@@ -152,15 +152,17 @@ PICO 头显 · Orca Spatial                                          电脑 · O
 
 | 模块 | 职责 |
 | --- | --- |
-| `core/PairingLinks` | 解析浏览器链接（`#pairing=`）、`orca://pair?code=`、裸码、`ws(s)://` 和 `host[:port]`（默认端口 6768）；对手机端配对链接和仅 Relay 链接给出明确指引 |
-| `core/NavigationPolicy` | 同源导航留在应用内，外链交给系统浏览器，`javascript:`、`file:`、`intent:`、`data:` 等一律拦截 |
+| `core/PairingLinks` | 解析浏览器链接（`#pairing=`）、`orca://pair?code=`、裸码、`ws(s)://` 和 `host[:port]`（默认端口 6768）；对手机端配对链接和仅 Relay 链接给出明确指引；配对后去掉链接、只留主页地址（`withoutPairing`）；校验保存的和在窗口之间传递的主页地址（`homeTarget`） |
+| `core/NavigationPolicy` | 同源导航留在应用内，外链交给系统浏览器，`javascript:`、`file:`、`intent:`、`data:` 等一律拦截；下载同样处理：http(s) 交给系统浏览器，网页生成的 `blob:` / `data:` 下载提示暂不支持，其余拦截 |
+| `core/WorkbenchRouting` | 提醒和"打开"发给哪个工作台：聚焦且在视野里的优先，其次在视野里、最近聚焦、主工作台；"打开"只发给显示着数据源所在服务器的工作台 |
+| `core/FilePickerTypes` | 把 `<input accept>` 里的 MIME 类型和扩展名转换成系统文件选择器能用的 MIME 类型，有转换不了的就允许任意文件 |
 | `core/BridgeProtocol` | 解析桥消息，兼容 Orca 新旧两种状态字段；跳过已归档的 worktree；按 paneKey 去重。主机没有给出 Activity 判定时（无窗口的 `orca serve`，或桌面端没配对过手机），用 `mainAgent.outcome` 区分失败、停止和完成，用已读和清除标记还原桌面端的未读和"已清除"；转发未加载的工作区数和静音 |
 | `core/OrbitLayout`、`OrbVisuals`、`AttentionTracker` | 纯 Kotlin 的布局（含稍后提醒的外环、标签错层、数量上限、卫星、按人数外推的轨道带）、视觉（含核心环境光）和状态迁移规则，均有单元测试覆盖 |
 | `core/AttentionPolicy` | 注意力阶梯：升级、看过、已处理、稍后提醒、合并发声、2 秒间隔、免打扰；时钟由调用方注入，规则全部有单元测试 |
-| `web/WorkbenchWebView` | WebView 安全配置，origin 限定的原生桥，文件选择器，渲染进程崩溃恢复 |
+| `web/WorkbenchWebView` | WebView 安全配置，origin 限定的原生桥，文件选择器（按 `<input>` 是否 `multiple` 单选或多选），下载，`window.open` 探针（首次跳转后或 15 秒后销毁），渲染进程崩溃恢复；配对后不再加载配对链接 |
 | `orbit/OrbitScene` | 星图的 ECS 场景：资源所有权、无障碍语义、拖拽（拿起、移动、吸入核心、甩开、飞回）、涟漪、提示音补播 |
 | `ui/NeedsYouRail` | 工作台左缘的"等你处理"浮条 |
-| `data/AgentHub` | 进程内状态中心：数据源归属、注意力阶梯、工作台在场信息（是否聚焦、是否在视野里），以及打开、稍后提醒、已处理；清除和已读命令（`commands` 流，交给数据源所在工作台的 Orca Web 执行），清除后先乐观隐藏，15 秒内等 Orca 确认 |
+| `data/AgentHub` | 进程内状态中心：数据源归属、注意力阶梯、工作台在场信息（是否聚焦、是否在视野里、显示哪台服务器），以及打开、稍后提醒、已处理；清除和已读命令（`commands` 流，交给数据源所在工作台的 Orca Web 执行），清除后先乐观隐藏，15 秒内等 Orca 确认 |
 | `data/LaunchLinks`、`platform/LinkActivity` | 深链 `orcaspatial://open?url=…`：无界面的跳板 Activity 把链接交给已打开的工作台，由它弹窗确认 |
 | `data/ServerStore` | 最近服务器：只存主页地址，且只有配对成功后才记住 |
 
@@ -170,12 +172,17 @@ PICO 头显 · Orca Spatial                                          电脑 · O
 
 **数据源归属**：每个工作台 WebView 都运行一个桥。`AgentHub` 同一时间只跟随一个数据源，避免两个窗口连着两台服务器时互相覆盖。这个数据源停止时（窗口关闭、换服务器、页面加载失败、渲染进程崩溃），换成下一个还有快照的数据源；如果没有，就清空状态并标记"未连接"，不再把上一台服务器的旧数据当作在线显示。每次换数据源都重新建立基线，所以不会补发提示音。
 
+**在工作台中打开**：实时数据来自当前数据源所在的服务器，只有显示着这台服务器的工作台才能在侧边栏里找到对应的 worktree。所以 `AgentHub` 记录每个数据源和每个工作台的 origin，聚焦请求只发给显示着数据源 origin 的工作台：发起请求的窗口符合条件就用它，否则选用户最可能在用的那个；一个都没有时改为在星图里选中。Orca Web 仍然找不到那一行时（例如分组折叠了、被筛选掉了），那个工作台弹通知条说明，日志只记结果（`Focus in Workbench: not found`），不记 worktree id。
+
 ## 6. 安全与隐私
 
 - **配对**：由 Orca 端到端加密，应用不保存配对链接。"最近的服务器"只存去掉 `#pairing` 片段的主页地址，而且只有在 Orca Web 真正配对成功（桥发出 hello）之后才记住，下次启动才会自动打开。
+- **配对链接只用一次**：链接里的 offer 带长期有效的设备令牌（`deviceToken`）。Orca Web 读取后会自己保存凭据，并用 `history.replaceState` 擦掉地址栏里的片段；应用这边在配对成功（桥发出 hello）后也只留主页地址：之后的重试、崩溃恢复和刷新都只用主页地址，页面状态里的地址不带片段和查询参数。配对成功前的重试仍用原链接，免得重新粘贴。去掉链接不会重建 WebView，也不会重新加载页面。连接页的输入框不写入保存的实例状态；点"新窗口"时只把主页地址交给新窗口，新窗口按保存的服务器同样的规则校验，不合格就退回最近配对的服务器。
+- **备份**：关闭自动备份和设备迁移。WebView 存储里有 Orca Web 的配对凭据；Android 12 起 `allowBackup="false"` 挡不住设备迁移，所以 `data_extraction_rules.xml` 对云备份和设备迁移都排除了所有域。
 - **外部链接要确认**：其他应用、网页或 adb 发来的 `orcaspatial://` 链接不会直接切换服务器。工作台会弹窗显示目标地址（只显示 origin，不显示配对密钥），你点"打开"才切换。链接由无界面的 `LinkActivity` 接收，再交给已打开的工作台，所以不会因为一个链接多开出一个工作台窗口。
 - **原生桥**：`addWebMessageListener` 和 `addDocumentStartJavaScript` 都限定在已配对的**精确 origin**，且只作用于主 frame。页面里的其他来源拿不到桥。
-- **WebView**：禁止 file/content 访问；`MIXED_CONTENT_NEVER_ALLOW`；只有 Debug 构建开启远程调试，并且只有 Debug 构建会把网页控制台输出写进 logcat，写之前会把所有 URL 的 `#…` 片段替换掉，避免带出配对密钥。
+- **WebView**：禁止 file/content 访问；`MIXED_CONTENT_NEVER_ALLOW`；只有 Debug 构建开启远程调试，并且只有 Debug 构建会把网页控制台输出写进 logcat，写之前会把所有 URL 的 `#…` 片段替换掉，避免带出配对密钥。下载和导航用同一套策略：http(s) 下载交给系统浏览器，网页生成的 `blob:` / `data:` 下载提示"这个版本还不支持下载文件"，其他协议一律拦截，日志不记 URL。`window.open` 用来解析目标地址的探针 WebView 在首次跳转后销毁，没有跳转的 15 秒后销毁。
+- **Release 构建**：开启 R8 和资源压缩。对外导出的组件只有启动器 Activity 和深链跳板 `LinkActivity`；早先的 `ui-tooling` 依赖会把一个导出的 `androidx.compose.ui.tooling.PreviewActivity` 带进 Release 包，现已移除。
 - **写回 Orca**：清除和已读会改你在 Orca 里的状态，所以只由明确的用户操作触发（手势、按钮、无障碍动作），从不自动执行。命令只带 pane key；桥回报结果时只带方法名、成败和错误码，不带 key。
 - **日志**：注意力、拖拽和写回相关的日志只记录动作类型、数量、距离和结果（如 `Command agentActivity.clear: ok`），不记录标题、pane key 或任何内容。
 - **最小数据**：星图只展示标题、状态和工作区，提示词和回复不经过桥。
