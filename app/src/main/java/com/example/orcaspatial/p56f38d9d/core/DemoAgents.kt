@@ -54,10 +54,21 @@ object DemoAgents {
         ),
     )
 
-    fun snapshotAt(elapsedSeconds: Long, nowMillis: Long): AgentSnapshot {
-        val second = ((elapsedSeconds % LOOP_SECONDS) + LOOP_SECONDS) % LOOP_SECONDS
+    /**
+     * The sample agents [elapsedSeconds] into a preview that started at [startedAtMillis] (epoch
+     * millis). Every time in the snapshot counts from that start, never from a clock read at each
+     * tick, so a sample's state clock holds still while its scripted status does, as Orca's
+     * `stateStartedAt` does. One that moved would make a waiting sample ask again every second
+     * ([AttentionTracker]): the feed ticks on one clock and a wall clock read per tick drifts.
+     */
+    fun snapshotAt(elapsedSeconds: Long, startedAtMillis: Long): AgentSnapshot {
+        val elapsed = elapsedSeconds.coerceAtLeast(0L)
+        val loop = elapsed / LOOP_SECONDS
+        val second = (elapsed % LOOP_SECONDS).toInt()
         val agents = scripts.mapIndexed { index, script ->
-            val (startedAt, status) = script.timeline.last { it.first <= second }
+            val entry = script.timeline.indexOfLast { it.first <= second }
+            val status = script.timeline[entry].second
+            val since = startedAtMillis + statusStartedAt(script.timeline, loop, entry) * 1000L
             AgentSummary(
                 id = script.id,
                 title = script.title,
@@ -65,11 +76,30 @@ object DemoAgents {
                 workspace = script.workspace,
                 unread = status == AgentStatus.DONE,
                 // Newer transitions sort first inside a status, like the desktop list.
-                sortAt = nowMillis - (second - startedAt) * 1000L - index,
+                sortAt = since - index,
                 childOf = if (script.id == "demo:coordinator") null else "demo:coordinator".takeIf { index % 3 == 0 },
-                stateSince = nowMillis - (second - startedAt) * 1000L,
+                stateSince = since,
             )
         }
-        return AgentSnapshot(agents, SnapshotSource.DEMO, nowMillis)
+        return AgentSnapshot(agents, SnapshotSource.DEMO, startedAtMillis + elapsed * 1000L)
+    }
+
+    /**
+     * The second of the preview at which the status of [timeline]'s [entry] in [loop] began. A
+     * status the script keeps across the end of the loop (or never changes) holds on from where
+     * it began; at the very start of the preview every status begins.
+     */
+    private fun statusStartedAt(timeline: List<Pair<Int, AgentStatus>>, loop: Long, entry: Int): Long {
+        val status = timeline[entry].second
+        if (timeline.all { it.second == status }) return 0L
+        var l = loop
+        var i = entry
+        while (true) {
+            val previousLoop = if (i > 0) l else l - 1
+            val previous = if (i > 0) i - 1 else timeline.lastIndex
+            if (previousLoop < 0 || timeline[previous].second != status) return l * LOOP_SECONDS + timeline[i].first
+            l = previousLoop
+            i = previous
+        }
     }
 }

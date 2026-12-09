@@ -344,10 +344,13 @@ object AgentHub {
         demoCleared.clear()
         demoJob?.cancel()
         val started = env.monotonicMillis()
+        // Sample times count from here: a wall clock read at every tick drifts against the
+        // monotonic one that paces the script, and would move a waiting sample's state clock.
+        val startedAt = env.wallMillis()
         demoJob = scope.launch {
             while (isActive) {
                 val elapsed = (env.monotonicMillis() - started) / 1000
-                publish(DemoAgents.snapshotAt(elapsed, env.wallMillis()))
+                publish(DemoAgents.snapshotAt(elapsed, startedAt))
                 delay(1000)
             }
         }

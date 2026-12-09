@@ -248,14 +248,44 @@ class DemoAgentsTest {
     }
 
     @Test
-    fun demoTimelineProducesCuesOverALoop() {
+    fun demoTimelineCuesEachScriptedChangeOnceEveryLoop() {
+        // Three loops, so the ends of loops are crossed too; the tracker asks again on a moved
+        // state clock, so a sample's clock that moved while it waits would show here.
         val tracker = AttentionTracker()
-        val cues = mutableListOf<AttentionCue>()
-        for (second in 0..DemoAgents.LOOP_SECONDS) {
-            cues += tracker.observe(DemoAgents.snapshotAt(second.toLong(), second * 1000L), second * 1000L).map { it.cue }
+        val cues = mutableListOf<Pair<Long, Pair<String, AttentionCue>>>()
+        for (second in 0..3L * DemoAgents.LOOP_SECONDS) {
+            tracker.observe(DemoAgents.snapshotAt(second, START), START + second * 1_007).forEach {
+                cues += second to (it.agentId to it.cue)
+            }
         }
-        assertTrue(cues.contains(AttentionCue.NEEDS_YOU))
-        assertTrue(cues.contains(AttentionCue.FAILED))
-        assertTrue(cues.contains(AttentionCue.FINISHED))
+        val loop = listOf(
+            15L to ("demo:checkout-fix" to AttentionCue.NEEDS_YOU),
+            35L to ("demo:flaky-tests" to AttentionCue.FAILED),
+            60L to ("demo:auth-refactor" to AttentionCue.NEEDS_YOU),
+            82L to ("demo:checkout-fix" to AttentionCue.FINISHED),
+        )
+        assertEquals((0 until 3).flatMap { n -> loop.map { (at, cue) -> at + n * DemoAgents.LOOP_SECONDS to cue } }, cues)
+    }
+
+    @Test
+    fun aSampleStateClockHoldsWhileItsStatusDoes() {
+        var previous = DemoAgents.snapshotAt(0, START).agents.associateBy { it.id }
+        previous.values.forEach { assertEquals("everything starts with the preview", START, it.stateSince) }
+        for (second in 1..3L * DemoAgents.LOOP_SECONDS) {
+            val snapshot = DemoAgents.snapshotAt(second, START)
+            assertEquals(START + second * 1_000, snapshot.publishedAt)
+            snapshot.agents.forEach { agent ->
+                val before = previous.getValue(agent.id)
+                // Also across the end of a loop: "Refactor session auth" works from second 80 to 60.
+                val expected = if (agent.status == before.status) before.stateSince else START + second * 1_000
+                assertEquals("${agent.id} at second $second", expected, agent.stateSince)
+            }
+            previous = snapshot.agents.associateBy { it.id }
+        }
+    }
+
+    private companion object {
+        /** When the preview started: neither a whole second nor a whole number of loops. */
+        const val START = 1_764_592_496_789L
     }
 }

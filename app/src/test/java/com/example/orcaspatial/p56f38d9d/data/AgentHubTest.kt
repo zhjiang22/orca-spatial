@@ -196,6 +196,39 @@ class AgentHubTest {
     }
 
     @Test
+    fun eachScriptedSampleChangeCuesOnceOnADriftingClock() {
+        // On the headset the sample feed ticks a little more than a second apart and reads the
+        // wall clock apart from the monotonic one, so the two drift. Each scripted change must
+        // still cue once, and a sample that starts waiting climbs the ladder like any request:
+        // a chime at once, its pop-up 45 s later, nothing in between.
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        AgentHub.setDemo(true)
+        val cues = mutableListOf<Pair<Int, AttentionAction>>()
+        for (second in 1..2 * DemoAgents.LOOP_SECONDS) {
+            hub.shiftWallClock(7) // the wall clock gains 7 ms a second on the monotonic one
+            hub.advance(1_000)
+            actions.forEach { cues += second to it }
+            nudges.forEach { cues += second to it.nudge }
+            actions.clear()
+            nudges.clear()
+        }
+        fun loop(start: Int) = listOf(
+            start + 15 to flash(CHECKOUT, AttentionCue.NEEDS_YOU),
+            start + 15 to chime(CHECKOUT, AttentionCue.NEEDS_YOU),
+            start + 35 to flash(FLAKY, AttentionCue.FAILED),
+            start + 35 to chime(FLAKY, AttentionCue.FAILED),
+            start + 60 to flash(AUTH, AttentionCue.NEEDS_YOU),
+            start + 60 to chime(AUTH, AttentionCue.NEEDS_YOU),
+            // Waiting since second 15 of this loop, as the script says.
+            start + 60 to AttentionAction.Nudge(CHECKOUT, "Fix checkout rounding bug", EPOCH + (start + 15) * 1_000L),
+            start + 82 to flash(CHECKOUT, AttentionCue.FINISHED),
+            start + 82 to chime(CHECKOUT, AttentionCue.FINISHED),
+        )
+        assertEquals(loop(0) + loop(DemoAgents.LOOP_SECONDS), cues)
+    }
+
+    @Test
     fun losingTheLiveSourceLeavesTheSampleLadderAlone() {
         val nudges = hub.record(AgentHub.nudges)
         snapshot(A, Row("a1", WORKING))
@@ -800,6 +833,12 @@ class AgentHubTest {
 
     private fun attentionOf(agentId: String): AttentionItem = AgentHub.attention.value.single { it.agentId == agentId }
 
+    private fun flash(agentId: String, cue: AttentionCue) = AttentionAction.Flash(mapOf(agentId to cue))
+
+    /** The chime of a single new cue (not a reminder), from that agent's orb. */
+    private fun chime(agentId: String, cue: AttentionCue) =
+        AttentionAction.Chime(cue, agentId, count = 1, volume = 1f, reminder = false)
+
     private fun workbench(
         id: String,
         connected: Boolean = true,
@@ -819,5 +858,8 @@ class AgentHubTest {
         /** Sample agents: one waits from second 15 to 70 of the script, one is always done. */
         const val CHECKOUT = "demo:checkout-fix"
         const val DOCS = "demo:docs-sweep"
+        /** Sample agents: one asks for permission from second 60 to 80, one fails from 35 to 55. */
+        const val AUTH = "demo:auth-refactor"
+        const val FLAKY = "demo:flaky-tests"
     }
 }
