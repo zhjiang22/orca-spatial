@@ -386,7 +386,9 @@ private fun AttentionSoundCues() {
 
 /**
  * Shows the attention ladder's one-off reminders ("X is waiting on you - View") in this window
- * when the hub picked it as the window the user is looking at.
+ * when the hub picked it as the window the user is looking at. One reminder can stand for several
+ * agents ("3 agents are waiting on you"); it gives the longest wait and "View" opens that agent.
+ * Reminders about sample agents (preview mode) say so.
  */
 @Composable
 private fun AttentionNudges(windowId: String, isPrimary: Boolean, onOpen: (AttentionItem) -> Unit) {
@@ -397,9 +399,14 @@ private fun AttentionNudges(windowId: String, isPrimary: Boolean, onOpen: (Atten
         AgentHub.nudges.collect { request ->
             if (request.windowId != windowId && !(request.windowId == null && isPrimary)) return@collect
             val nudge = request.nudge
+            val message = if (nudge.count > 1) {
+                resources.getString(R.string.nudge_message_many, nudge.count)
+            } else {
+                resources.getString(R.string.nudge_message, nudge.title)
+            }
             launch {
                 val result = snackbar.show(
-                    message = resources.getString(R.string.nudge_message, nudge.title),
+                    message = if (request.sample) resources.getString(R.string.sample_label, message) else message,
                     description = resources.getString(
                         R.string.nudge_description,
                         waitedText(resources, nudge.since, System.currentTimeMillis()),

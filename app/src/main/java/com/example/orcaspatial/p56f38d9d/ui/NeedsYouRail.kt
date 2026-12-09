@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import com.example.orcaspatial.p56f38d9d.R
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
+import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
+import com.example.orcaspatial.p56f38d9d.data.AgentHub
 import com.pico.spatial.ui.design.NumberBadge
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
@@ -44,10 +47,11 @@ private const val MAX_ROWS = 4
  * "Waiting on you": a rail that floats just off the Workbench's left edge, beside Orca's own
  * worktree list, turned slightly toward the user. It lists the agents that still ask for the user,
  * longest waiting first and nearest to the user; choosing one opens it in this Workbench.
- * Nothing shows while no agent is asking.
+ * Nothing shows while no agent is asking. In preview mode the title marks them as sample agents.
  */
 @Composable
 fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) -> Unit) {
+    val sample = AgentHub.snapshot.collectAsState().value.source == SnapshotSource.DEMO
     val asking = items.filter { !it.snoozed }
     if (asking.isEmpty()) return
     val snoozed = items.size - asking.size
@@ -67,7 +71,8 @@ fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) 
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.rail_title), style = PicoTheme.typography.titleSmall)
+                val title = stringResource(R.string.rail_title)
+                Text(if (sample) stringResource(R.string.sample_label, title) else title, style = PicoTheme.typography.titleSmall)
                 NumberBadge(number = asking.size)
             }
             asking.take(MAX_ROWS).forEachIndexed { index, item ->

@@ -36,7 +36,8 @@ import com.pico.spatial.ui.foundation.tooltip
 /**
  * Window ornament under every Workbench: the spatial counterpart of the desktop title bar.
  * The Agent Orbit toggle shows or hides the Workbench's companion volume and carries a live
- * "needs you" count so attention is visible at a glance.
+ * "needs you" count so attention is visible at a glance. While sample agents are on show, the
+ * status text says so: their count is never presented as live news.
  */
 @Composable
 fun WorkbenchToolbar(
@@ -51,6 +52,7 @@ fun WorkbenchToolbar(
     val link by AgentHub.link.collectAsState()
     val quiet by AgentHub.quiet.collectAsState()
     val needsYou = if (snapshot.source == SnapshotSource.NONE) 0 else snapshot.needsYouCount
+    val sample = snapshot.source == SnapshotSource.DEMO
 
     Toolbar {
         Box(contentAlignment = Alignment.TopEnd) {
@@ -81,7 +83,7 @@ fun WorkbenchToolbar(
             ToolbarAction(PicoIcons.Outlined.Computer, stringResource(R.string.toolbar_servers), onServers)
         }
         Spacer(Modifier.width(8.dp))
-        val status = linkLabel(link, needsYou)
+        val status = linkLabel(link, needsYou, sample)
         Text(
             text = if (quiet) stringResource(R.string.orbit_status_workspace, status, stringResource(R.string.toolbar_quiet)) else status,
             style = PicoTheme.typography.labelMedium,
@@ -100,7 +102,10 @@ private fun ToolbarAction(icon: ImageVector, label: String, onClick: () -> Unit)
 }
 
 @Composable
-private fun linkLabel(link: LiveLinkState, needsYou: Int): String = when {
+private fun linkLabel(link: LiveLinkState, needsYou: Int, sample: Boolean): String = when {
+    // Sample agents stand in for the live view: label what they show as a sample.
+    sample && needsYou > 0 -> stringResource(R.string.sample_label, stringResource(R.string.toolbar_needs_you, needsYou))
+    sample -> stringResource(R.string.orbit_sample_badge)
     needsYou > 0 -> stringResource(R.string.toolbar_needs_you, needsYou)
     link is LiveLinkState.Live -> stringResource(R.string.toolbar_link_live, link.agentCount)
     link is LiveLinkState.AwaitingPairing -> stringResource(R.string.toolbar_link_pairing)

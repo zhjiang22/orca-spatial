@@ -1,7 +1,18 @@
 package com.example.orcaspatial.p56f38d9d.core
 
-/** A cue the headset should play once, positioned at the agent's orb. */
-data class AttentionEvent(val agentId: String, val title: String, val cue: AttentionCue)
+/**
+ * A cue the headset should give once, at the agent's orb.
+ *
+ * [inCooldown]: the same agent already cued less than the tracker's cooldown ago (a flapping
+ * status, or the next request right after the user answered one). The change is still news - it
+ * flashes, and a new "needs you" still starts the attention ladder - but it makes no sound.
+ */
+data class AttentionEvent(
+    val agentId: String,
+    val title: String,
+    val cue: AttentionCue,
+    val inCooldown: Boolean = false,
+)
 
 /**
  * Turns successive snapshots into one-shot attention events.
@@ -10,11 +21,15 @@ data class AttentionEvent(val agentId: String, val title: String, val cue: Atten
  * or switching between live and demo data must never replay old news as new alerts.
  */
 class AttentionTracker(
-    /** Minimum gap between two cues for the same agent, so a flapping status cannot spam. */
+    /**
+     * Minimum gap between two audible cues for the same agent, so a flapping status cannot spam
+     * sounds. Changes inside the gap are still reported, marked [AttentionEvent.inCooldown].
+     */
     private val perAgentCooldownMillis: Long = 10_000L,
 ) {
     private var baselineSource: SnapshotSource? = null
     private var previousMoods: Map<String, OrbMood> = emptyMap()
+    /** When each agent last cued outside its cooldown; cues inside the cooldown do not extend it. */
     private val lastCueAt = mutableMapOf<String, Long>()
 
     fun reset() {
@@ -38,9 +53,9 @@ class AttentionTracker(
             if (before == mood) continue
             val cue = cueFor(before, mood) ?: continue
             val last = lastCueAt[agent.id]
-            if (last != null && nowMillis - last < perAgentCooldownMillis) continue
-            lastCueAt[agent.id] = nowMillis
-            events += AttentionEvent(agent.id, agent.title, cue)
+            val inCooldown = last != null && nowMillis - last < perAgentCooldownMillis
+            if (!inCooldown) lastCueAt[agent.id] = nowMillis
+            events += AttentionEvent(agent.id, agent.title, cue, inCooldown)
         }
         previousMoods = moods
         lastCueAt.keys.retainAll(moods.keys)
