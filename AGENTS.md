@@ -17,10 +17,12 @@ Orca 的 PICO 空间版：
 | `ui/NeedsYouRail.kt` | 工作台左缘的"等你处理"浮条（`Augment`） |
 | `web/WorkbenchWebView.kt`、`assets/orca-bridge.js` | WebView 安全配置，以及只对配对 origin 开放的状态桥 |
 | `data/AgentHub.kt`、`data/LaunchLinks.kt`、`data/ServerStore.kt` | 进程内状态中心（数据源归属、注意力阶梯、工作台在场信息）、深链、最近服务器 |
+| `data/HubEnvironment.kt` | `AgentHub` 的时钟、日志和调度器接缝：应用里是系统的那一套，单元测试里换成虚拟时间 |
 | `platform/LinkActivity.kt` | 无界面的深链跳板：把 `orcaspatial://` 链接交给已打开的工作台 |
 | `core/AttentionPolicy.kt` | 注意力阶梯：何时闪烁、响、弹通知条，何时因看过、已处理、稍后提醒或免打扰而停止 |
-| `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、星图规划 `OrbitLayout.layout`、星球飞行 `OrbitMotion`、松手判定 `DropRules`、清除与撤销 `ClearQueue`、视觉、提示规则、注意力阶梯），均有单元测试 |
+| `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、链路健康 `LinkHealth`、界面该怎么称呼链路状态 `LinkStatus`、提醒和"打开"发给哪个工作台 `WorkbenchRouting`、文件选择器类型 `FilePickerTypes`、星图规划 `OrbitLayout.layout`、星球飞行 `OrbitMotion`、松手判定 `DropRules`、清除与撤销 `ClearQueue`、视觉、提示规则、注意力阶梯），均有单元测试 |
 | `.pico/accessibility/contract.json` | 无障碍 contract。注意：`.pico/` 被 pico-cli 管理的 `.gitignore` 区块忽略了 |
+| `tools/bridge-tests/`、`tools/orbit_lifecycle_check.sh`、`tools/simulate_agent_hooks.sh` | 桥脚本的 Node 测试、星图生命周期回归、端到端测试用的替身智能体（这一行和上一行的路径相对仓库根目录） |
 
 ## 规则
 
@@ -58,6 +60,7 @@ pico-cli app launch com.example.orcaspatial.p56f38d9d --device emulator-5554
 **Release 构建**开启了 R8（压缩、优化、混淆）和资源压缩，产物是未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`。崩溃堆栈用 `app/build/outputs/mapping/release/mapping.txt` 还原。正式签名还没做（见"下一步"）；在模拟器或真机上验证 Release 时，可以先用本机的调试密钥签名，只用于本地测试：
 
 ```bash
+# apksigner 要用 Java：先按上面的方式导出 JAVA_HOME
 BT=~/Library/Android/sdk/build-tools/35.0.0
 $BT/zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/orca-release-aligned.apk
 $BT/apksigner sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android \
