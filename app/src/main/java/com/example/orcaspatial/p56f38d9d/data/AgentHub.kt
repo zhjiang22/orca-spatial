@@ -14,6 +14,8 @@ import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
 import com.example.orcaspatial.p56f38d9d.core.DemoAgents
 import com.example.orcaspatial.p56f38d9d.core.LinkHealth
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
+import com.example.orcaspatial.p56f38d9d.core.WorkbenchRouting
+import com.example.orcaspatial.p56f38d9d.core.WorkbenchWindowInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,9 +48,15 @@ data class WorkbenchPresence(
     /** Inside the user's field of view. */
     val sighted: Boolean,
     val focused: Boolean,
+    /** Origin (`scheme://host:port`) of the Orca server it shows; null on the connect page. */
+    val origin: String? = null,
 )
 
-/** Select a worktree in Orca Web in one Workbench window (null: the primary Workbench). */
+/**
+ * Select a worktree in Orca Web in one Workbench window (null: the primary Workbench). The hub
+ * sends it only to a window showing the agent's server; that window tells the user if Orca Web
+ * still cannot find the worktree.
+ */
 data class FocusRequest(val worktreeId: String, val windowId: String?)
 
 /**
@@ -168,6 +176,8 @@ object AgentHub {
     private val workbenches = LinkedHashMap<String, WorkbenchPresence>()
     /** Workbench ids, most recently focused last. */
     private val focusOrder = ArrayList<String>()
+    /** Origin of the Orca Web behind each bridge source id, so "open" reaches the owner's server. */
+    private val sourceOrigins = HashMap<String, String>()
 
     init {
         // The attention ladder runs on wall-clock time: escalation, "seen" and snooze expiry.
@@ -368,18 +378,34 @@ object AgentHub {
         focusOrder.remove(windowId)
     }
 
+    /**
+     * A Workbench WebView ([sourceId], as passed to [onBridgeMessage]) shows Orca Web from
+     * [origin]. Register it before the page loads; [unregisterSource] once the WebView is gone.
+     */
+    fun registerSource(sourceId: String, origin: String) {
+        sourceOrigins[sourceId] = origin
+    }
+
+    /** The WebView behind [sourceId] was destroyed (call [releaseSource] too). */
+    fun unregisterSource(sourceId: String) {
+        sourceOrigins.remove(sourceId)
+    }
+
     /** The Workbench the user most likely looks at: focused and in view, then in view, then recent. */
     fun preferredWorkbench(connectedOnly: Boolean): String? =
-        workbenches.entries
-            .filter { !connectedOnly || it.value.connected }
-            .maxWithOrNull(
-                compareBy<Map.Entry<String, WorkbenchPresence>>(
-                    { it.value.focused && it.value.sighted },
-                    { it.value.sighted },
-                    { focusOrder.indexOf(it.key) },
-                    { it.value.primary },
-                ),
-            )?.key
+        WorkbenchRouting.preferred(workbenchWindows().filter { !connectedOnly || it.connected })
+
+    private fun workbenchWindows(): List<WorkbenchWindowInfo> = workbenches.map { (id, presence) ->
+        WorkbenchWindowInfo(
+            id = id,
+            primary = presence.primary,
+            connected = presence.connected,
+            origin = presence.origin,
+            sighted = presence.sighted,
+            focused = presence.focused,
+            focusRank = focusOrder.indexOf(id),
+        )
+    }
 
     /** The user acted on this agent here (selected or opened it): stop asking. */
     fun acknowledge(agentId: String) {
@@ -394,8 +420,9 @@ object AgentHub {
     }
 
     /**
-     * Opens an agent: selects its worktree in the Workbench the user is using ([fromWindow] when
-     * the request came from a Workbench), or, without live Orca Web, selects it in the orbit.
+     * Opens an agent: selects its worktree in a Workbench showing the agent's server - [fromWindow]
+     * when the request came from a Workbench on that server, else the one the user most likely
+     * uses. Without live Orca Web, or when no Workbench shows that server, selects it in the orbit.
      */
     fun open(agentId: String, fromWindow: String? = null): OpenResult {
         acknowledge(agentId)
@@ -404,9 +431,13 @@ object AgentHub {
         val agent = shown.agents.firstOrNull { it.id == agentId } ?: return OpenResult.UNKNOWN
         val worktree = agent.worktreeId
         if (shown.source == SnapshotSource.LIVE && worktree != null) {
-            val window = fromWindow?.takeIf { workbenches[it]?.connected == true } ?: preferredWorkbench(connectedOnly = true)
-            focusRequests.tryEmit(FocusRequest(worktree, window))
-            return OpenResult.FOCUSED_IN_WORKBENCH
+            // Live agents come from the owner's Orca: a window on another server cannot find them.
+            val window = WorkbenchRouting.forSource(owner?.let { sourceOrigins[it] }, fromWindow, workbenchWindows())
+            if (window != null) {
+                focusRequests.tryEmit(FocusRequest(worktree, window))
+                return OpenResult.FOCUSED_IN_WORKBENCH
+            }
+            Log.i(TAG, "Open: no Workbench shows the agent's server, selecting it in the orbit")
         }
         selectRequests.tryEmit(agentId)
         return OpenResult.SHOWN_IN_ORBIT

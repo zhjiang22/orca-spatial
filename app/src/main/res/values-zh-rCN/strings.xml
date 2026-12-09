@@ -30,6 +30,9 @@
     <string name="workbench_crashed_body">网页渲染进程意外退出。电脑上的智能体仍在继续运行。</string>
     <string name="workbench_retry">重试</string>
     <string name="workbench_change_server">更换服务器</string>
+    <string name="workbench_focus_missing">没能在 Orca 侧边栏中找到这个工作区</string>
+    <string name="workbench_focus_missing_hint">它可能在折叠的分组里，或被筛选隐藏了。请在侧边栏中打开它。</string>
+    <string name="workbench_download_unsupported">这个版本还不支持下载文件</string>
 
     <!-- Toolbar -->
     <string name="toolbar_orbit">智能体星图</string>

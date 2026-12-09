@@ -26,6 +26,9 @@ Orca 的 PICO 空间版：
 
 - 2D UI 只能使用 SpatialUI（`com.pico.spatial.ui.*`），并包在 `PicoTheme` 里；禁止使用 Material。
 - 不保存配对链接或凭据：`ServerStore` 只保存去掉 `#pairing` 的主页地址。日志、截图和提交里都不能出现配对码或 hook token。
+- **配对链接只用一次**：链接里的 offer 带长期有效的 `deviceToken`。桥发出 hello（Orca Web 已配对）后，工作台用 `WorkbenchTarget.withoutPairing()` 只留主页地址，之后的重试、崩溃恢复和刷新都不会再提交它。降级不换 WebView：WebView 按"连接"计数重建，不按 `loadUrl`。不要把配对链接放进 `rememberSaveable`、`PageState`、日志或在窗口之间传递的数据里（"新窗口"只传主页地址）。备份和设备迁移已关闭（WebView 存储里有 Orca Web 的配对凭据），不要重新打开。
+- **在工作台中打开**：`AgentHub.open` 只把聚焦请求发给显示着数据源所在 origin 的工作台（规则在 `core/WorkbenchRouting`，有单元测试），没有这样的窗口就改为在星图里选中。`focusWorktree` 返回 false 时，那个工作台弹通知条。不要改用 `worktree.activate` RPC，它默认作用于主机的桌面端，会改用户电脑上的界面状态。
+- **R8**：SDK 用反射创建 ECS 系统（`registerSystem<T>()` 最终调用 `Class.getConstructor().newInstance()`），组件按规范类名登记。`app/proguard-rules.pro` 保留 `com.example.orcaspatial.p56f38d9d` 包下所有 `Component` / `System` 子类的类名和成员；新的组件和系统放在这个包下即可，改包名时同步改这条规则。
 - 原生桥只对已配对的**精确 origin** 和主 frame 生效。新增桥能力时只传最小数据（不传提示词和回复）。桥每次成功读取都要发快照（内容变了）或心跳（没变），出错只发错误码；链路是否在线由 `core/LinkHealth` 判断（报错、或数据源超过 90 秒没有消息就是 `Degraded`），界面不另加计时。改了桥脚本要跑 `node --test tools/bridge-tests/`。
 - **ECS 资源所有权**：`destroy(true)` 会释放实体拥有的资源。多个实体共享的资源要 `toGlobal()`，并在 `OrbitScene.destroy()` 里 `close()`；不要复用已销毁实体上的资源句柄。违反这条会导致整个应用崩溃（工作台也会一起退出）。
 - **无障碍**：新增的 3D 元素必须设置 `AccessibilityComponent` 和 `setAccessibilityActions`，`semanticId` 只能是字面量或文件内的 `const`，动作要与手势调用同一个业务函数。
@@ -42,7 +45,7 @@ Orca 的 PICO 空间版：
 ```bash
 # 需要 JDK 17+。本机没有系统 JDK，可以使用 PICO 自带的：
 export JAVA_HOME=~/.pico/primer-cli/jdk/jdk-21.0.13.1+2/Contents/Home
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug assembleRelease
 
 pico-cli emulator start --avd Pico_Emulator_6_3
 pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device emulator-5554
@@ -50,6 +53,18 @@ pico-cli app launch com.example.orcaspatial.p56f38d9d --device emulator-5554
 ```
 
 没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。配对后第一份实时数据到达时示例会自动关闭（之后仍可在星图工具栏再打开）；示例开着时，工作台上的状态文字、浮条和通知条都带"示例"标记。
+
+**Release 构建**开启了 R8（压缩、优化、混淆）和资源压缩，产物是未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`。崩溃堆栈用 `app/build/outputs/mapping/release/mapping.txt` 还原。正式签名还没做（见"下一步"）；在模拟器或真机上验证 Release 时，可以先用本机的调试密钥签名，只用于本地测试：
+
+```bash
+BT=~/Library/Android/sdk/build-tools/35.0.0
+$BT/zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/orca-release-aligned.apk
+$BT/apksigner sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android \
+  --out /tmp/orca-release.apk /tmp/orca-release-aligned.apk
+pico-cli app install /tmp/orca-release.apk --device emulator-5554
+```
+
+**CI**：`.github/workflows/ci.yml` 在推送到 `main` 和每个 pull request 时运行：用 JDK 17（Temurin）执行 `./gradlew testDebugUnitTest assembleDebug assembleRelease`，再用 Node 22 执行 `node --test tools/bridge-tests/`，失败时上传单元测试报告。工作流只有 `contents: read` 权限，不用任何密钥，也不发布产物；同一分支的新运行会取消旧运行。依赖来自 `settings.gradle.kts` 里声明的公开仓库，Gradle 缓存用 `setup-gradle` 的开源 `basic` 提供方。
 
 ## 端到端测试（不会影响你真实的 Orca）
 

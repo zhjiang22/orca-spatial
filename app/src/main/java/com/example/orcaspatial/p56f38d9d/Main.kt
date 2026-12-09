@@ -47,13 +47,15 @@ fun mainApp(scope: SpatialAppScope) =
             resizeType = ContainerResizeType.ContentSize,
             placement = { besideFocused(Placement.Orientation.Right) },
         ) {
+            // "New window" passes the opener's server (a home URL only); a restored window has none.
+            val openHomeUrl = bundle?.getString(Containers.EXTRA_HOME_URL)
             PicoTheme {
                 Box(
                     Modifier
                         .windowConstraints(minWidth = 960.dp, minHeight = 600.dp, maxWidth = 2560.dp, maxHeight = 1600.dp)
                         .fillMaxSize(),
                 ) {
-                    WorkbenchWindow(isPrimary = false)
+                    WorkbenchWindow(isPrimary = false, openHomeUrl = openHomeUrl)
                 }
             }
         }
