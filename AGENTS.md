@@ -77,6 +77,13 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
      orca serve --port 6790 --bind 127.0.0.1 --pairing-address 10.0.2.2 --json > /tmp/orca-pico-e2e/serve.out
    ```
 
+   漏带一次，命令就会落到你真实的 Orca 上（从 Orca 自己启动的终端或智能体会话里操作时，环境里还带着真实 Orca 的 `ORCA_USER_DATA_PATH`）。稳妥的做法是用干净环境包一层，并在建仓库和 worktree 之前核对一次 `runtimeId` 是测试运行时的：
+
+   ```bash
+   T() { env -i HOME="$HOME" PATH="$PATH" ORCA_USER_DATA_PATH=/tmp/orca-pico-e2e/userdata orca "$@"; }
+   T status --json    # runtimeId 应与 serve.out 第一行里的一致
+   ```
+
 2. 配对。`serve.out` 第一行 JSON 里的 `pairing.webClientUrl` 就是浏览器链接，**其中含有配对密钥**。可以把它粘贴到连接页，或者发送深链（仅限本地测试）：
 
    ```bash
@@ -88,12 +95,22 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
 
    之后 Orca Web 自己还会显示一次连接确认，点其中的连接按钮。
 
-3. 准备测试数据：用 `orca repo add` / `orca worktree create --setup skip` 建测试仓库和 worktree，再用 `orca terminal create --worktree <selector> --json` 在每个 worktree 里建一个终端，取返回的 `paneKey` 和 `tabId`（随便编的 pane key 不会出现在列表里）。然后模拟智能体状态（token 从 endpoint 文件读取，不会打印出来）：
+3. 准备测试数据：用 `orca repo add` / `orca worktree create --setup skip` 建测试仓库和 worktree，再用 `orca terminal create --worktree <selector> --title <名字> --json` 在每个 worktree 里建一个终端，记下返回的 `handle`。然后在终端里启动替身智能体，再把状态变化一行一行发给它：
 
    ```bash
-   tools/simulate_agent_hooks.sh /tmp/orca-pico-e2e/userdata/agent-hooks/endpoint.env \
-     <pane-key> <tab-id> <worktree-id> prompt|permission|stop
+   # 启动替身。它像真的智能体一样占着这个终端的前台，直到 quit
+   orca terminal send --terminal <handle> --enter \
+     --text "sh $PWD/tools/simulate_agent_hooks.sh /tmp/orca-pico-e2e/userdata sim-alpha"
+   # 每行一个或多个事件：prompt（干活）| permission（等你）| stop（完成）| 秒数（等待）| quit（退出）
+   orca terminal send --terminal <handle> --enter --text "prompt"
+   orca terminal send --terminal <handle> --enter --text "permission"
+   orca terminal send --terminal <handle> --enter --text "permission 2 prompt 2 permission"   # 连发三次，各隔 2 秒
    ```
+
+   - Orca 只在有存活的智能体进程时才把它列出来（终端自己的 shell 不算），所以直接向 hook 端口 POST 会得到 204，但列表里什么都没有。这个脚本自己就是那个进程，事件交给 Orca 自带的 hook 脚本（`~/.orca/agent-hooks/claude-hook.sh`）发送。hook token 留在运行时的 endpoint 文件里，脚本不读也不打印。
+   - 脚本只在第一个参数指定的测试运行时的终端里工作，在别的 Orca（包括你真实的那个）的终端里会拒绝运行。
+   - `orca terminal send` 每次大约要 1 秒。要让两次状态变化挨得很近（例如测 10 秒冷却），把它们写在同一行。
+   - `quit` 之后，智能体在十几秒内从列表里消失。
 
    需要直接读写主机状态时（例如核对已读 / 清除标记，或用 `ui.setWorkspaceNotificationMuted` 静音一个 worktree），可以在 Debug 构建里用 WebView 远程调试：`pico-cli adb forward tcp:9333 localabstract:webview_devtools_remote_<应用 pid> --device emulator-5554`，在 Orca Web 页面里执行 `window.api.runtime.call({method, params})`。只返回需要的字段，不要打印页面 URL 或存储内容。
 
