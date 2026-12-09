@@ -398,3 +398,321 @@ test('focusWorktree keeps its contract: true once the row is pressed, false othe
   assert.deepEqual(events, ['scroll', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
   assert.equal(queries[0], '[data-worktree-sidebar] [data-worktree-id="wt-9"]');
 });
+
+// Change subscriptions. Orca Web drops one without telling the page once the connection under it
+// breaks, so the bridge replaces them when they may have gone quiet (see watchSubscriptions).
+
+const RESUBSCRIBE_MS = 60_000; // at most one new pair of subscriptions a minute
+const METHODS = ['runtime.clientEvents.subscribe', 'notifications.subscribe'];
+
+/** worktree.ps hangs or fails while `link.mode` says so ('hang' | 'fail'), and answers otherwise. */
+function flaky(host) {
+  const link = { mode: 'ok' };
+  const list = host.handlers['worktree.ps'];
+  host.handlers['worktree.ps'] = (params, page) => {
+    if (link.mode === 'hang') return new Promise(() => {});
+    if (link.mode === 'fail') return Promise.reject(new Error('Remote Orca runtime connection interrupted.'));
+    return list(params, page);
+  };
+  return link;
+}
+
+function readTimes(page) {
+  return page.reads().map((r) => r.at - T0);
+}
+
+test('H1: once an error clears, the subscriptions are replaced, and only the new ones drive reads', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const link = flaky(host);
+  const page = createPage(host.handlers);
+  const openAtSubscribe = [];
+  const subscribe = page.runtime.subscribe;
+  page.runtime.subscribe = (request, callback) => {
+    openAtSubscribe.push(page.subscriptions.filter((s) => !s.unsubscribed).length);
+    return subscribe(request, callback);
+  };
+  await page.advance(BOOT_MS);
+  await page.emit(); // events arrive (Orca's first one on every subscription is `ready`)
+  await page.advance(RESUBSCRIBE_MS); // 60.5 s
+
+  // The host hangs for 45 s: the read at 64.5 s is given up at 84.5 s, then Orca Web drops the
+  // connections under the bridge's reads and subscriptions.
+  link.mode = 'hang';
+  await page.advance(24_500); // 85 s
+  link.mode = 'fail';
+  page.dropSubscriptions();
+  await page.advance(POLL_MS); // the read at 88.5 s fails
+  assert.deepEqual(page.messages('error').map((e) => e.code), ['stalled', 'request_failed']);
+  assert.equal(page.subscriptions.length, 2);
+
+  link.mode = 'ok';
+  await page.advance(POLL_MS); // the read at 96.5 s succeeds
+  assert.equal(page.kinds().at(-1), 'heartbeat', 'the link is back');
+  assert.deepEqual(page.subscriptions.map((s) => [s.method, s.unsubscribed]), [
+    [METHODS[0], 1], [METHODS[1], 1], [METHODS[0], 0], [METHODS[1], 0],
+  ]);
+  assert.deepEqual(openAtSubscribe, [0, 1, 0, 1], 'the old pair is gone before the new pair is asked for');
+
+  host.set([worktree(1, [agent(1, 'waiting')])]);
+  const at = page.now;
+  await page.emit();
+  await page.advance(300);
+  assert.equal(agentsOf(lastSnapshot(page))[0].state, 'waiting');
+  assert.equal(lastSnapshot(page).publishedAt, at + 300, 'event-driven again');
+
+  // An old subscription that still delivers (say its unsubscribe never reached the host) is ignored.
+  const reads = page.reads().length;
+  page.subscriptions[0].callback({});
+  page.subscriptions[1].callback({});
+  await page.advance(1_000);
+  assert.equal(page.reads().length, reads);
+});
+
+test('H1: an error that clears within a minute of subscribing replaces them once the minute is up', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const link = flaky(host);
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS);
+  await page.emit();
+  link.mode = 'fail';
+  await page.advance(POLL_MS); // the read at 8.5 s fails
+  link.mode = 'ok';
+  const counts = [];
+  for (let i = 0; i < 7; i++) {
+    await page.advance(POLL_MS); // reads at 16.5 s (the link is back), 24.5 s, ..., 64.5 s
+    counts.push(page.subscriptions.length);
+  }
+  assert.deepEqual(counts, [2, 2, 2, 2, 2, 2, 4]);
+  await page.advance(10 * 60_000);
+  assert.equal(page.subscriptions.length, 4, 'replaced once');
+});
+
+test('H1: a handle whose unsubscribe throws, or that has none, does not stand in the way', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const link = flaky(host);
+  const page = createPage(host.handlers);
+  const odd = [{ unsubscribe() { throw new Error('Remote Orca runtime connection closed.'); } }, {}];
+  const subscribe = page.runtime.subscribe;
+  page.runtime.subscribe = (request, callback) => {
+    const handle = subscribe(request, callback);
+    return odd.length > 0 ? Promise.resolve(odd.shift()) : handle;
+  };
+  await page.advance(BOOT_MS);
+  await page.emit();
+  await page.advance(RESUBSCRIBE_MS);
+  link.mode = 'fail';
+  await page.advance(POLL_MS); // the read at 64.5 s fails
+  link.mode = 'ok';
+  await page.advance(POLL_MS); // the read at 72.5 s succeeds
+  assert.equal(page.kinds().at(-1), 'heartbeat');
+  assert.equal(page.subscriptions.length, 4);
+  assert.equal(page.messages('error').length, 1);
+
+  const reads = page.reads().length;
+  page.subscriptions[0].callback({}); // still delivering: nothing could unsubscribe it
+  page.subscriptions[1].callback({});
+  await page.advance(1_000);
+  assert.equal(page.reads().length, reads, 'the old pair is not heard');
+  await page.emit();
+  await page.advance(300);
+  assert.equal(page.reads().length, reads + 1, 'the new pair is');
+});
+
+test('a subscription set up only after it was replaced is unsubscribed at once and never heard', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const link = flaky(host);
+  const page = createPage(host.handlers);
+  let slow = false;
+  const subscribe = page.runtime.subscribe;
+  page.runtime.subscribe = (request, callback) => {
+    const handle = subscribe(request, callback);
+    // Orca Web answers once the subscription's own connection is up: here, 100 s later.
+    return slow ? page.later(100_000, handle) : handle;
+  };
+  await page.advance(BOOT_MS);
+  await page.emit();
+  await page.advance(RESUBSCRIBE_MS);
+  link.mode = 'fail';
+  await page.advance(POLL_MS); // the read at 64.5 s fails
+  link.mode = 'ok';
+  slow = true;
+  await page.advance(POLL_MS); // the read at 72.5 s succeeds: a second pair, set up slowly
+  slow = false;
+  assert.equal(page.subscriptions.length, 4);
+  await page.advance(56_000);
+  host.set([worktree(1, [agent(1, 'waiting')])]);
+  await page.advance(POLL_MS); // the poll at 136.5 s finds a change no event announced: a third pair
+  assert.deepEqual(page.subscriptions.map((s) => s.unsubscribed), [1, 1, 0, 0, 0, 0]);
+  await page.advance(40_000); // the second pair's handles come at 172.5 s
+  assert.deepEqual(page.subscriptions.map((s) => s.unsubscribed), [1, 1, 1, 1, 0, 0]);
+
+  const reads = page.reads().length;
+  page.subscriptions[2].callback({});
+  page.subscriptions[3].callback({});
+  await page.advance(1_000);
+  assert.equal(page.reads().length, reads, 'nothing the second pair delivers counts');
+  await page.emit();
+  await page.advance(300);
+  assert.equal(page.reads().length, reads + 1, 'the third pair drives reads');
+});
+
+test('H2: subscriptions that go quiet without an error are replaced once a poll finds a change no event announced', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS);
+  await page.emit();
+  await page.advance(RESUBSCRIBE_MS); // 60.5 s
+  page.dropSubscriptions(); // a network drop while no read was in flight: the bridge sees no error
+  host.set([worktree(1, [agent(1, 'waiting')])]);
+  await page.emit(); // the event goes nowhere
+  await page.advance(POLL_MS);
+  assert.equal(agentsOf(lastSnapshot(page))[0].state, 'waiting');
+  assert.equal(lastSnapshot(page).publishedAt, T0 + 64_500, 'found by the poll');
+  assert.deepEqual(page.subscriptions.map((s) => s.unsubscribed), [1, 1, 0, 0]);
+  assert.equal(page.messages('error').length, 0);
+
+  host.set([worktree(1, [agent(1, 'done')])]);
+  const at = page.now;
+  await page.emit();
+  await page.advance(300);
+  assert.equal(agentsOf(lastSnapshot(page))[0].state, 'done');
+  assert.equal(lastSnapshot(page).publishedAt, at + 300, 'event-driven again');
+});
+
+test('H2: changes no event announces replace the subscriptions at most once a minute', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS);
+  await page.emit();
+  await page.advance(RESUBSCRIBE_MS); // 60.5 s
+  // The subscriptions work, but these changes come with no event (as a workspace mute does), or
+  // the poll beats the event: the bridge can't tell them from quiet subscriptions.
+  const counts = [];
+  for (let i = 1; i <= 9; i++) {
+    host.set([worktree(1, [agent(1, 'working', { taskTitle: `Task ${i}` })])]);
+    await page.advance(POLL_MS); // polls at 64.5 s, 72.5 s, ..., 128.5 s
+    counts.push(page.subscriptions.length);
+  }
+  assert.deepEqual(counts, [4, 4, 4, 4, 4, 4, 4, 4, 6]);
+  assert.equal(page.messages('snapshot').length, 1 + 9, 'every change reached the headset');
+});
+
+test('H2: the first list the bridge gets is not a change polling found', async () => {
+  // Until a minute in, the host answers "unchanged" since a list this bridge never got.
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const list = host.handlers['worktree.ps'];
+  host.handlers['worktree.ps'] = (params, page) =>
+    page.now < T0 + 64_000 ? ok({ snapshotId: 'never-sent', unchanged: true }) : list(params, page);
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS);
+  await page.emit();
+  await page.advance(RESUBSCRIBE_MS + POLL_MS); // the poll at 64.5 s brings the first list
+  assert.equal(page.messages('snapshot').length, 1);
+  assert.equal(page.subscriptions.length, 2, 'no new subscriptions for it');
+});
+
+for (const [kind, subscribe] of [
+  ['has no runtime.subscribe', null],
+  ['throws from runtime.subscribe', () => { throw new Error('runtime.subscribe is not supported'); }],
+  ['rejects every subscription', () => Promise.reject(new Error('Unknown method'))],
+  ['refuses every subscription', (request, callback) => {
+    callback({ ok: false, error: { code: 'method_not_found', message: 'Unknown method' } });
+    return Promise.resolve({ unsubscribe() {} });
+  }],
+]) {
+  test(`a host that ${kind} is polled, with no errors and no retries`, async () => {
+    const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+    const link = flaky(host);
+    const page = createPage(host.handlers);
+    let tries = 0;
+    if (subscribe) {
+      page.runtime.subscribe = (request, callback) => {
+        tries++;
+        return subscribe(request, callback);
+      };
+    } else {
+      delete page.runtime.subscribe;
+    }
+    await page.advance(BOOT_MS);
+    assert.equal(tries, subscribe ? 2 : 0);
+    for (let i = 1; i <= 40; i++) { // over five minutes, with a change before every poll
+      link.mode = i === 10 ? 'fail' : 'ok'; // and one failed read
+      host.set([worktree(1, [agent(1, 'working', { taskTitle: `Task ${i}` })])]);
+      await page.advance(POLL_MS);
+    }
+    assert.equal(tries, subscribe ? 2 : 0, 'never tried again');
+    assert.deepEqual(page.messages('error').map((e) => e.code), ['request_failed']);
+    const snapshots = page.messages('snapshot');
+    assert.equal(snapshots.length, 1 + 39, 'every read but the failed one brought its change');
+    assert.equal(agentsOf(snapshots.at(-1))[0].taskTitle, 'Task 40');
+  });
+}
+
+test('H3: an event during a slow read brings one more read as soon as it ends, and only then', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  let open = 0;
+  let most = 0;
+  host.handlers['worktree.ps'] = (params, page) => {
+    open++;
+    most = Math.max(most, open);
+    // The host takes 3 s to answer, with the list as it was when it was asked.
+    return page.later(3_000, host.list(params)).then((reply) => {
+      open--;
+      return reply;
+    });
+  };
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS + 3_000); // the first read: 0.5-3.5 s
+  await page.advance(5_500); // 9 s; the poll read at 8.5 s is in flight until 11.5 s
+  host.set([worktree(1, [agent(1, 'waiting')])]); // the read in flight was asked too early for it
+  await page.emit();
+  await page.advance(2_300);
+  await page.emit(); // 11.3 s: the read it asks for would start at 11.6 s
+  await page.advance(100);
+  assert.deepEqual(readTimes(page), [500, 8_500], 'the reads these events asked for wait');
+  await page.advance(100); // 11.5 s: the read in flight ends, and one more starts at once
+  assert.deepEqual(readTimes(page), [500, 8_500, 11_500]);
+  await page.advance(3_000);
+  assert.equal(agentsOf(lastSnapshot(page))[0].state, 'waiting');
+  assert.equal(lastSnapshot(page).publishedAt, T0 + 14_500, 'not at the poll read that would answer at 19.5 s');
+
+  await page.advance(2 * POLL_MS); // that read covered both events; after it, only the polls read
+  assert.deepEqual(readTimes(page), [500, 8_500, 11_500, 16_500, 24_500]);
+  assert.equal(most, 1, 'one read at a time');
+});
+
+test('H3: after a read is given up, only the read an event asked for follows it', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  scripted(host, [true, () => new Promise(() => {})]); // the poll read at 8.5 s never answers
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS + POLL_MS);
+  host.set([worktree(1, [agent(1, 'waiting')])]);
+  await page.emit();
+  await page.advance(19_999);
+  assert.deepEqual(readTimes(page), [500, 8_500], 'the read the event asked for waits');
+  await page.advance(1); // 28.5 s: given up, and the waiting read starts
+  assert.deepEqual(readTimes(page), [500, 8_500, 28_500]);
+  assert.deepEqual(page.kinds(), ['hello', 'snapshot', 'error', 'snapshot']);
+  assert.equal(agentsOf(lastSnapshot(page))[0].state, 'waiting');
+  await page.advance(POLL_MS);
+  assert.deepEqual(readTimes(page), [500, 8_500, 28_500, 32_500]);
+});
+
+test('H2: an event that came while the read before the poll was in flight still announces what the poll finds', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const list = host.handlers['worktree.ps'];
+  // The host takes 1 s to answer, with the list as it was when it was asked.
+  host.handlers['worktree.ps'] = (params, page) => page.later(1_000, list(params, page));
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS);
+  await page.emit();
+  await page.advance(70_500); // 71 s
+  await page.emit(); // a read starts at 71.3 s and answers at 72.3 s
+  await page.advance(1_250);
+  host.set([worktree(1, [agent(1, 'waiting')])]);
+  await page.emit(); // 72.25 s: too late for that read; the one it asks for would start at 72.55 s
+  await page.advance(1_250); // the poll read at 72.5 s finds the change first
+  assert.equal(agentsOf(lastSnapshot(page))[0].state, 'waiting');
+  assert.equal(lastSnapshot(page).publishedAt, T0 + 73_500);
+  assert.equal(page.subscriptions.length, 2, 'the subscriptions are not suspected');
+});
