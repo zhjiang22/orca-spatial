@@ -43,6 +43,7 @@ import com.example.orcaspatial.p56f38d9d.core.AgentStatus
 import com.example.orcaspatial.p56f38d9d.core.AgentSummary
 import com.example.orcaspatial.p56f38d9d.core.AttentionAction
 import com.example.orcaspatial.p56f38d9d.core.AttentionItem
+import com.example.orcaspatial.p56f38d9d.core.LinkStatus
 import com.example.orcaspatial.p56f38d9d.core.OrbMood
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
 import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
@@ -418,9 +419,8 @@ fun AgentOrbitWindow() {
     }
 
     OrbitToolbar(
-        source = snapshot.source,
+        status = linkStatus(snapshot, link),
         demo = demo,
-        needsYou = snapshot.needsYouCount,
         unloadedWorktrees = snapshot.unloadedWorktrees,
         onDemoChange = { AgentHub.setDemo(it) },
     )
@@ -622,7 +622,7 @@ fun waitedText(resources: Resources, since: Long, now: Long): String {
 private fun waitingMinutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0L) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
 
 @Composable
-private fun OrbitToolbar(source: SnapshotSource, demo: Boolean, needsYou: Int, unloadedWorktrees: Int, onDemoChange: (Boolean) -> Unit) {
+private fun OrbitToolbar(status: LinkStatus, demo: Boolean, unloadedWorktrees: Int, onDemoChange: (Boolean) -> Unit) {
     Toolbar {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -630,14 +630,22 @@ private fun OrbitToolbar(source: SnapshotSource, demo: Boolean, needsYou: Int, u
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(stringResource(R.string.orbit_title), style = PicoTheme.typography.titleSmall)
-            Text(
-                stringResource(if (source == SnapshotSource.DEMO) R.string.orbit_sample_badge else R.string.orbit_live_badge),
-                style = PicoTheme.typography.labelMedium,
-                color = if (source == SnapshotSource.DEMO) PicoTheme.colorScheme.alert else PicoTheme.colorScheme.passable,
-            )
-            if (needsYou > 0) {
+            // Green "Live" only while the link vouches for the live status on show (core/LinkStatus).
+            val (badge, badgeColor) = when (status) {
+                is LinkStatus.Sample -> stringResource(R.string.orbit_sample_badge) to PicoTheme.colorScheme.alert
+                is LinkStatus.Live -> stringResource(R.string.orbit_live_badge) to PicoTheme.colorScheme.passable
+                is LinkStatus.Unavailable -> stringResource(R.string.toolbar_link_degraded) to PicoTheme.colorScheme.alert
+                LinkStatus.AwaitingPairing -> stringResource(R.string.toolbar_link_pairing) to PicoTheme.colorScheme.labelSecondary
+                LinkStatus.Offline -> stringResource(R.string.toolbar_link_offline) to PicoTheme.colorScheme.labelSecondary
+            }
+            Text(badge, style = PicoTheme.typography.labelMedium, color = badgeColor)
+            if (status.needsYou > 0) {
                 Text(
-                    stringResource(R.string.toolbar_needs_you, needsYou),
+                    // While the status is unavailable, the count is the last known one.
+                    stringResource(
+                        if (status is LinkStatus.Unavailable) R.string.toolbar_needs_you_last else R.string.toolbar_needs_you,
+                        status.needsYou,
+                    ),
                     style = PicoTheme.typography.labelMedium,
                     color = PicoTheme.colorScheme.alert,
                 )

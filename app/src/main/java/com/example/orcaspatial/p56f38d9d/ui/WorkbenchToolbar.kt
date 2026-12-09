@@ -14,7 +14,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.orcaspatial.p56f38d9d.R
-import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
+import com.example.orcaspatial.p56f38d9d.core.AgentSnapshot
+import com.example.orcaspatial.p56f38d9d.core.LinkStatus
 import com.example.orcaspatial.p56f38d9d.data.AgentHub
 import com.example.orcaspatial.p56f38d9d.data.LiveLinkState
 import com.pico.spatial.ui.design.Icon
@@ -37,7 +38,8 @@ import com.pico.spatial.ui.foundation.tooltip
  * Window ornament under every Workbench: the spatial counterpart of the desktop title bar.
  * The Agent Orbit toggle shows or hides the Workbench's companion volume and carries a live
  * "needs you" count so attention is visible at a glance. While sample agents are on show, the
- * status text says so: their count is never presented as live news.
+ * status text says so: their count is never presented as live news. While the link cannot vouch
+ * for the live status on show, the text says the status is unavailable and keeps the last count.
  */
 @Composable
 fun WorkbenchToolbar(
@@ -51,8 +53,8 @@ fun WorkbenchToolbar(
     val snapshot by AgentHub.snapshot.collectAsState()
     val link by AgentHub.link.collectAsState()
     val quiet by AgentHub.quiet.collectAsState()
-    val needsYou = if (snapshot.source == SnapshotSource.NONE) 0 else snapshot.needsYouCount
-    val sample = snapshot.source == SnapshotSource.DEMO
+    val status = linkStatus(snapshot, link)
+    val needsYou = status.needsYou
 
     Toolbar {
         Box(contentAlignment = Alignment.TopEnd) {
@@ -83,9 +85,9 @@ fun WorkbenchToolbar(
             ToolbarAction(PicoIcons.Outlined.Computer, stringResource(R.string.toolbar_servers), onServers)
         }
         Spacer(Modifier.width(8.dp))
-        val status = linkLabel(link, needsYou, sample)
+        val text = statusText(status)
         Text(
-            text = if (quiet) stringResource(R.string.orbit_status_workspace, status, stringResource(R.string.toolbar_quiet)) else status,
+            text = if (quiet) stringResource(R.string.orbit_status_workspace, text, stringResource(R.string.toolbar_quiet)) else text,
             style = PicoTheme.typography.labelMedium,
             // The red badge carries the urgency; the text stays readable on light materials.
             color = if (needsYou > 0) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelSecondary,
@@ -101,14 +103,45 @@ private fun ToolbarAction(icon: ImageVector, label: String, onClick: () -> Unit)
     }
 }
 
+/**
+ * What both toolbars say about the status on show (this status text, the Agent Orbit's badge), by
+ * the rules in [LinkStatus]. The one place AgentHub's link state is converted for them.
+ */
+internal fun linkStatus(snapshot: AgentSnapshot, link: LiveLinkState): LinkStatus = LinkStatus.of(
+    source = snapshot.source,
+    link = when (link) {
+        LiveLinkState.Offline -> LinkStatus.Link.OFFLINE
+        LiveLinkState.AwaitingPairing -> LinkStatus.Link.AWAITING_PAIRING
+        is LiveLinkState.Live -> LinkStatus.Link.LIVE
+        is LiveLinkState.Degraded -> LinkStatus.Link.DEGRADED
+    },
+    needsYou = snapshot.needsYouCount,
+    liveAgents = (link as? LiveLinkState.Live)?.agentCount ?: 0,
+)
+
 @Composable
-private fun linkLabel(link: LiveLinkState, needsYou: Int, sample: Boolean): String = when {
+private fun statusText(status: LinkStatus): String = when (status) {
     // Sample agents stand in for the live view: label what they show as a sample.
-    sample && needsYou > 0 -> stringResource(R.string.sample_label, stringResource(R.string.toolbar_needs_you, needsYou))
-    sample -> stringResource(R.string.orbit_sample_badge)
-    needsYou > 0 -> stringResource(R.string.toolbar_needs_you, needsYou)
-    link is LiveLinkState.Live -> stringResource(R.string.toolbar_link_live, link.agentCount)
-    link is LiveLinkState.AwaitingPairing -> stringResource(R.string.toolbar_link_pairing)
-    link is LiveLinkState.Degraded -> stringResource(R.string.toolbar_link_degraded)
-    else -> stringResource(R.string.toolbar_link_offline)
+    is LinkStatus.Sample -> if (status.needsYou > 0) {
+        stringResource(R.string.sample_label, stringResource(R.string.toolbar_needs_you, status.needsYou))
+    } else {
+        stringResource(R.string.orbit_sample_badge)
+    }
+    is LinkStatus.Live -> if (status.needsYou > 0) {
+        stringResource(R.string.toolbar_needs_you, status.needsYou)
+    } else {
+        stringResource(R.string.toolbar_link_live, status.agents)
+    }
+    // The last live status may be out of date: say so first, then its count as last known.
+    is LinkStatus.Unavailable -> if (status.needsYou > 0) {
+        stringResource(
+            R.string.orbit_status_workspace,
+            stringResource(R.string.toolbar_link_degraded),
+            stringResource(R.string.toolbar_needs_you_last, status.needsYou),
+        )
+    } else {
+        stringResource(R.string.toolbar_link_degraded)
+    }
+    LinkStatus.AwaitingPairing -> stringResource(R.string.toolbar_link_pairing)
+    LinkStatus.Offline -> stringResource(R.string.toolbar_link_offline)
 }

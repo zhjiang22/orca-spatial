@@ -44,6 +44,7 @@
     <string name="toolbar_link_pairing">Waiting for pairing</string>
     <string name="toolbar_link_live">%1$d agents live</string>
     <string name="toolbar_link_degraded">Status unavailable</string>
+    <string name="toolbar_needs_you_last">%1$d need you as of last update</string>
 
     <!-- Agent Orbit -->
     <string name="orbit_title">Agent Orbit</string>
