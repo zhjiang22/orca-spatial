@@ -113,7 +113,7 @@ pico-cli accessibility project-audit --project . --format json
 # 运行时审计 1：开启示例数据，并选中 "Update API docs" 星球（semanticId orbit.agent.demo_docs-sweep）
 pico-cli accessibility runtime-audit --project . --device emulator-5554 --package com.example.orcaspatial.p56f38d9d \
   --scenario sample-agents-selected \
-  --components "entity:0e083665430e56eb,attachment:04317a87e56b0c2b,attachment:af927f0c0e133aad,entity:07e8fe223c8e2b07,attachment:30ff501e72b766be"
+  --components "entity:0e083665430e56eb,attachment:04317a87e56b0c2b,attachment:af927f0c0e133aad,entity:835832b5ff8d638d,attachment:30ff501e72b766be"
 # 运行时审计 2：没有智能体（实时数据为空，或尚未连接），此时星图显示空状态提示
 pico-cli accessibility runtime-audit --project . --device emulator-5554 --package com.example.orcaspatial.p56f38d9d \
   --scenario no-agents \

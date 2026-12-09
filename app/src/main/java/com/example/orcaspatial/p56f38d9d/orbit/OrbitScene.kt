@@ -332,7 +332,7 @@ class OrbitSystem : System() {
         val slot = orb.slot ?: return
         val style = orb.style
         orb.label?.let { label ->
-            val hide = !slot.parked && labelCoversCore(view.entity, orb)
+            val hide = !OrbVisuals.labelAlwaysShown(slot.parked, orb.selected) && labelCoversCore(view.entity, orb)
             if (hide != orb.labelHidden) {
                 label.enabled = !hide
                 orb.labelHidden = hide
@@ -377,7 +377,8 @@ class OrbitSystem : System() {
 
     /**
      * Whether an orbiting orb's label would sit over the Orca core as the user sees it (a failed
-     * orb passing in front of the core, say). Such labels hide until the orb moves on.
+     * orb passing in front of the core, say). Such labels hide until the orb moves on; a selected
+     * orb keeps its label (see [OrbVisuals.labelAlwaysShown]).
      */
     private fun labelCoversCore(entity: Entity, orb: OrbComponent): Boolean {
         val frame = orb.frameRef ?: return false
@@ -387,8 +388,7 @@ class OrbitSystem : System() {
             ViewPoint.Right, ViewPoint.Left -> p.z
             else -> p.x
         }
-        val labelHeight = p.y + OrbVisuals.BASE_RADIUS_METERS * 2.6f
-        return abs(across) < LABEL_CORE_HALF_WIDTH && abs(labelHeight) < LABEL_CORE_HALF_HEIGHT
+        return OrbVisuals.labelCoversCore(across, p.y)
     }
 
     /**
@@ -513,9 +513,6 @@ class OrbitSystem : System() {
         const val SPIN_DAMPING = 1.6
         /** A departing agent's orb fades out over this long. */
         const val FADE_SECONDS = 0.45
-        /** A label centre this close to the core (scene meters) would hide it. */
-        const val LABEL_CORE_HALF_WIDTH = 0.09f
-        const val LABEL_CORE_HALF_HEIGHT = 0.07f
         /** An orb this close to a slot that holds still has arrived (scene meters). */
         const val REST_METERS = 1e-4f
     }
@@ -1175,7 +1172,7 @@ class OrbitScene {
 
     /** Above the orb; neighbours on the attention arc stagger so their labels never overlap. */
     private fun labelOffset(slot: OrbSlot?): Vector3 =
-        Vector3(0f, OrbVisuals.BASE_RADIUS_METERS * 2.6f + (slot?.labelTier ?: 0) * LABEL_TIER_STEP, 0f)
+        Vector3(0f, OrbVisuals.LABEL_RISE_METERS + (slot?.labelTier ?: 0) * LABEL_TIER_STEP, 0f)
 
     /** Detaches labels of orbs that should no longer show one (the panel is about to be disposed). */
     fun detachLabelsExcept(keep: Set<String>) {
