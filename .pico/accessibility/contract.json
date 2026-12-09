@@ -131,8 +131,8 @@
       }
     },
     {
-      "contractId": "attachment:30ff501e72b766be",
-      "semanticAnchor": "30ff501e72b766be",
+      "contractId": "attachment:bbd81919453e4d83",
+      "semanticAnchor": "bbd81919453e4d83",
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
@@ -176,7 +176,7 @@
         "endLine": 459,
         "symbol": "syncScene"
       },
-      "candidateId": "attachment:30ff501e72b766be",
+      "candidateId": "attachment:bbd81919453e4d83",
       "code": "UNRESOLVED_CANDIDATE",
       "message": "setAccessibilityActions semanticId must be a literal or a file-local const string."
     }

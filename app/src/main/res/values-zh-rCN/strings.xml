@@ -44,6 +44,7 @@
     <string name="toolbar_link_pairing">等待配对</string>
     <string name="toolbar_link_live">%1$d 个智能体在线</string>
     <string name="toolbar_link_degraded">状态暂不可用</string>
+    <string name="toolbar_needs_you_last">上次更新时 %1$d 个等你处理</string>
 
     <!-- Agent Orbit -->
     <string name="orbit_title">智能体星图</string>
