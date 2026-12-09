@@ -24,9 +24,13 @@ function settle() {
  *
  * Options: `unpaired` (no window.api until the test adds page.runtime), `subframe`,
  * `document` and `MouseEvent` (for focusWorktree).
+ *
+ * Every runtime.subscribe call is kept in page.subscriptions, in order, as
+ * `{ method, callback, unsubscribed, dropped }`: `unsubscribed` counts the calls to its handle's
+ * unsubscribe(). A test may replace page.runtime.subscribe before the bridge starts.
  */
 function createPage(handlers, options = {}) {
-  const page = { now: T0, posts: [], calls: [], subscribers: [] };
+  const page = { now: T0, posts: [], calls: [], subscriptions: [] };
   const timers = new Map();
   let lastTimerId = 0;
 
@@ -48,8 +52,9 @@ function createPage(handlers, options = {}) {
       return handler ? handler(params, page) : Promise.resolve({ ok: false, error: { code: 'method_not_found' } });
     },
     subscribe(request, callback) {
-      page.subscribers.push(callback);
-      return Promise.resolve({ unsubscribe() {} });
+      const subscription = { method: request.method, callback, unsubscribed: 0, dropped: false };
+      page.subscriptions.push(subscription);
+      return Promise.resolve({ unsubscribe() { subscription.unsubscribed++; } });
     },
   };
   const win = options.unpaired ? {} : { api: { runtime: page.runtime } };
@@ -98,10 +103,21 @@ function createPage(handlers, options = {}) {
     await settle();
   };
 
-  /** Fires every change subscription once, as Orca's change events do. */
-  page.emit = async () => {
-    page.subscribers.forEach((callback) => callback({}));
+  /**
+   * Delivers [response] once on every subscription the host still serves (not unsubscribed, not
+   * dropped), as Orca's change events do.
+   */
+  page.emit = async (response = {}) => {
+    page.subscriptions.filter((s) => !s.unsubscribed && !s.dropped).forEach((s) => s.callback(response));
     await settle();
+  };
+
+  /**
+   * The connection under the subscriptions breaks. Like Orca Web 1.4.299, the page is not told:
+   * they stay open as far as it knows, and never deliver again.
+   */
+  page.dropSubscriptions = () => {
+    page.subscriptions.forEach((s) => { s.dropped = true; });
   };
 
   /** A reply that arrives [ms] later on the page clock. */

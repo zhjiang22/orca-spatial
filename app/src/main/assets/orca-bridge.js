@@ -31,6 +31,14 @@
   // it ever comes, is dropped. Without it one lost request would stop the polling for good (Orca
   // Web's own calls carry 15-60 s timeouts; runtime.call as used here carries none).
   var READ_TIMEOUT_MS = 20000;
+  // Change signals (agentListChanged, activityMarksChanged, worktreeRowsChanged, ...) and "needs
+  // you" notifications all mean "re-read"; the snapshot id keeps unchanged reads cheap.
+  var SUBSCRIBE_METHODS = ['runtime.clientEvents.subscribe', 'notifications.subscribe'];
+  // The subscriptions are replaced when they may have gone quiet (see watchSubscriptions), at most
+  // this often: a false alarm costs at most one new pair of subscriptions a minute, and an attempt
+  // against a host that is out of reach (Orca Web waits up to 30 s for the subscription's own
+  // connection) has settled before the next one starts.
+  var RESUBSCRIBE_MIN_MS = 60000;
   // worktree.ps pages at 200 rows and has no cursor; a host with more is asked for all of them,
   // up to this cap (a reply must also stay under the remote connection's size limit).
   var MIN_LIMIT = 200;
@@ -51,10 +59,23 @@
   // Code of the error last reported: the same error is not sent again until a read succeeds.
   var reportedError = null;
   var inFlight = false;
+  // Something asked for a read while one was in flight: it runs as soon as that one ends.
+  var readAgain = false;
   // Number of the latest read; a reply that carries an older number belongs to an abandoned read.
   var readSeq = 0;
   var debounce = null;
-  var subscriptions = [];
+  // Number of the current set of subscriptions, and the handles it has got so far. What an older
+  // set still delivers is ignored; a handle that comes after its set was replaced is closed.
+  var subscriptionSet = 0;
+  var handles = [];
+  var lastSubscribeAt = 0;
+  // An error was reported and has cleared since: the subscriptions are replaced once they may be.
+  var resubscribeOwed = false;
+  // A subscription has delivered an event on this page. Until one does, quiet subscriptions can't
+  // be told from a host that has none, and are never replaced.
+  var eventsArrive = false;
+  // An event arrived since the latest read started.
+  var heard = false;
   // Activity marks (host clock) per pane key: when it was last read, and its clear cutoff.
   var marks = { read: Object.create(null), cleared: Object.create(null) };
   var marksEpoch = null;
@@ -237,26 +258,35 @@
     post({ type: 'orca-spatial/error', code: code });
   }
 
-  function refresh() {
-    if (inFlight) return;
+  /** Reads the host's status. [byPoll]: started by the poll timer, not by an event or a command. */
+  function refresh(byPoll) {
+    if (inFlight) {
+      // What asked for this read may have changed something the read in flight has already
+      // missed: read again as soon as it ends. A poll adds nothing to a read in flight.
+      if (!byPoll) readAgain = true;
+      return;
+    }
     if (!runtimeApi()) {
       fail('runtime_unavailable');
       return;
     }
     inFlight = true;
+    // Whether an event came since the previous read started: it may announce what this read finds.
+    var announced = heard;
+    heard = false;
     var seq = ++readSeq;
     var current = function () { return seq === readSeq; };
     var watchdog = setTimeout(function () {
       if (!current()) return;
       readSeq++; // whatever this read still returns is dropped
-      inFlight = false;
       fail('stalled');
+      readEnded();
     }, READ_TIMEOUT_MS);
     // Snapshot-poller mode: the host answers `unchanged` cheaply and skips one-shot PR backfills.
     var ps = call('worktree.ps', { limit: limit, afterSnapshotId: lastSnapshotId });
     Promise.all([ps, readMarks(), readMutes()])
       .then(function (replies) {
-        if (current()) onReplies(replies[0], replies[1], replies[2]);
+        if (current()) onReplies(replies[0], replies[1], replies[2], byPoll === true && !announced && !heard);
       }, function () {
         if (current()) fail('request_failed');
       })
@@ -266,11 +296,20 @@
       .then(function () {
         if (!current()) return;
         clearTimeout(watchdog);
-        inFlight = false;
+        readEnded();
       });
   }
 
-  function onReplies(envelope, marksReply, uiReply) {
+  function readEnded() {
+    inFlight = false;
+    if (!readAgain) return;
+    readAgain = false;
+    clearTimeout(debounce); // this read covers whatever was still waiting for one
+    refresh(false);
+  }
+
+  /** [unannounced]: a poll read, with no event since the read before it started. */
+  function onReplies(envelope, marksReply, uiReply, unannounced) {
     applyMarks(marksReply);
     applyMutes(uiReply);
     if (!envelope || envelope.ok !== true) {
@@ -308,47 +347,105 @@
       scheduleRefresh();
       return;
     }
+    // The first good read after an error tells the headset the link is back.
+    var recovered = reportedError !== null;
     reportedError = null;
     var worktrees = project(rows);
     var content = contentKey(worktrees, total, rows.length, truncated);
-    if (content === lastContent) {
+    var changed = content !== lastContent;
+    // Neither the first list nor the read that ends an error is a change that polling found.
+    var suspect = unannounced && changed && lastContent !== null && !recovered;
+    if (changed) {
+      lastContent = content;
+      post({
+        type: 'orca-spatial/snapshot',
+        publishedAt: Date.now(),
+        worktrees: worktrees,
+        // Rows the host holds and rows it returned (most are not sent: they have no agents). When
+        // the list was truncated, the difference shows as "N workspaces not loaded".
+        totalCount: total,
+        returnedCount: rows.length,
+        truncated: truncated
+      });
+    } else {
       post({ type: 'orca-spatial/heartbeat' });
-      return;
     }
-    lastContent = content;
-    post({
-      type: 'orca-spatial/snapshot',
-      publishedAt: Date.now(),
-      worktrees: worktrees,
-      // Rows the host holds and rows it returned (most are not sent: they have no agents). When
-      // the list was truncated, the difference shows as "N workspaces not loaded".
-      totalCount: total,
-      returnedCount: rows.length,
-      truncated: truncated
-    });
+    watchSubscriptions(recovered, suspect);
   }
 
   function scheduleRefresh() {
     clearTimeout(debounce);
-    debounce = setTimeout(refresh, 300);
+    debounce = setTimeout(function () { refresh(false); }, 300);
   }
 
-  function subscribe(method) {
+  /**
+   * Orca Web drops a subscription without telling the page once the connection under it breaks (a
+   * network drop, or a host that slept or hung for about 45 s), and never sets it up again: from
+   * then on only polling would see changes. So the subscriptions are replaced, at most once per
+   * RESUBSCRIBE_MIN_MS:
+   * - after an error clears: at the first good read the interval allows;
+   * - when a poll finds a change that no event announced, if the interval allows it then. Some
+   *   changes come with no event (workspace mutes) and a poll may beat the event, so a find that
+   *   comes too soon is dropped: quiet subscriptions soon cause another one.
+   * Only on a page where events have arrived: a host without them is left to polling.
+   */
+  function watchSubscriptions(recovered, suspect) {
+    if (!eventsArrive) return;
+    if (recovered) resubscribeOwed = true;
+    if ((resubscribeOwed || suspect) && Date.now() - lastSubscribeAt >= RESUBSCRIBE_MIN_MS) subscribeAll();
+  }
+
+  /** Unsubscribes the current set, if any, then subscribes anew: never both sets at once. */
+  function subscribeAll() {
+    var set = ++subscriptionSet;
+    var old = handles;
+    handles = [];
+    old.forEach(unsubscribe);
+    lastSubscribeAt = Date.now();
+    resubscribeOwed = false;
+    SUBSCRIBE_METHODS.forEach(function (method) { subscribe(method, set); });
+  }
+
+  function unsubscribe(handle) {
+    try {
+      if (handle && typeof handle.unsubscribe === 'function') handle.unsubscribe();
+    } catch (e) { /* already closed */ }
+  }
+
+  /** A response that ends a subscription (the host refused or closed it) rather than an event. */
+  function ends(response) {
+    return !!response && typeof response === 'object' &&
+      (response.ok === false || !!(response.result && response.result.type === 'end'));
+  }
+
+  function subscribe(method, set) {
     var runtime = runtimeApi();
     if (!runtime || typeof runtime.subscribe !== 'function') return;
-    Promise.resolve(runtime.subscribe({ method: method, params: {} }, scheduleRefresh))
-      .then(function (handle) { if (handle) subscriptions.push(handle); })
-      .catch(function () { /* older host: polling still covers status */ });
+    var onResponse = function (response) {
+      if (set !== subscriptionSet) return;
+      if (!ends(response)) {
+        heard = true;
+        eventsArrive = true;
+      }
+      scheduleRefresh();
+    };
+    var pending;
+    try {
+      pending = Promise.resolve(runtime.subscribe({ method: method, params: {} }, onResponse));
+    } catch (e) {
+      return; // older host: polling still covers status
+    }
+    pending.then(function (handle) {
+      if (set !== subscriptionSet) unsubscribe(handle); // replaced while it was being set up
+      else if (handle) handles.push(handle);
+    }, function () { /* older host, or out of reach: polling still covers status */ });
   }
 
   function start() {
     post({ type: 'orca-spatial/hello' });
-    // Change signals (agentListChanged, activityMarksChanged, worktreeRowsChanged, ...) and
-    // "needs you" notifications all mean "re-read"; the snapshot id keeps unchanged reads cheap.
-    subscribe('runtime.clientEvents.subscribe');
-    subscribe('notifications.subscribe');
-    refresh();
-    setInterval(refresh, POLL_MS);
+    subscribeAll();
+    refresh(false);
+    setInterval(function () { refresh(true); }, POLL_MS);
   }
 
   // window.api appears only after the user has paired this browser with an Orca runtime.
