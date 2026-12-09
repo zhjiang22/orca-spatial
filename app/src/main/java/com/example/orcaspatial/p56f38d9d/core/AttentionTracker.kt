@@ -19,6 +19,12 @@ data class AttentionEvent(
  *
  * The first snapshot of a source only establishes a baseline: reconnecting, reopening the window
  * or switching between live and demo data must never replay old news as new alerts.
+ *
+ * An agent that needs the user in two snapshots in a row has asked again when Orca's state clock
+ * ([AgentSummary.stateSince]) moved in between: Orca keeps that clock while the state holds and
+ * restarts it on every change, so the agent left and came back (say it was answered, worked and
+ * asked for more) with no read in between. That is news, as if the reads had seen it leave. Only
+ * both clocks known (non-zero) count; Orca's own notifications tell a new wait the same way.
  */
 class AttentionTracker(
     /**
@@ -27,51 +33,61 @@ class AttentionTracker(
      */
     private val perAgentCooldownMillis: Long = 10_000L,
 ) {
+    /** What a snapshot showed of one agent: its mood, and Orca's state clock (0: unknown). */
+    private data class Seen(val mood: OrbMood, val since: Long)
+
     private var baselineSource: SnapshotSource? = null
-    private var previousMoods: Map<String, OrbMood> = emptyMap()
+    private var previous: Map<String, Seen> = emptyMap()
     /** When each agent last cued outside its cooldown; cues inside the cooldown do not extend it. */
     private val lastCueAt = mutableMapOf<String, Long>()
 
     fun reset() {
         baselineSource = null
-        previousMoods = emptyMap()
+        previous = emptyMap()
         lastCueAt.clear()
     }
 
     fun observe(snapshot: AgentSnapshot, nowMillis: Long): List<AttentionEvent> {
-        val moods = snapshot.agents.associate { it.id to OrbVisuals.moodOf(it.status) }
+        val seen = snapshot.agents.associate { it.id to Seen(OrbVisuals.moodOf(it.status), it.stateSince) }
         if (snapshot.source != baselineSource) {
             baselineSource = snapshot.source
-            previousMoods = moods
+            previous = seen
             lastCueAt.clear()
             return emptyList()
         }
         val events = mutableListOf<AttentionEvent>()
         for (agent in snapshot.ordered()) {
-            val mood = moods.getValue(agent.id)
-            val before = previousMoods[agent.id]
-            if (before == mood) continue
-            val cue = cueFor(before, mood) ?: continue
+            val cue = cueFor(previous[agent.id], seen.getValue(agent.id)) ?: continue
             val last = lastCueAt[agent.id]
             val inCooldown = last != null && nowMillis - last < perAgentCooldownMillis
             if (!inCooldown) lastCueAt[agent.id] = nowMillis
             events += AttentionEvent(agent.id, agent.title, cue, inCooldown)
         }
-        previousMoods = moods
-        lastCueAt.keys.retainAll(moods.keys)
+        previous = seen
+        lastCueAt.keys.retainAll(seen.keys)
         return events
     }
 
-    private fun cueFor(before: OrbMood?, after: OrbMood): AttentionCue? = when (after) {
-        // A newly seen agent that already needs the user (or failed) is still news.
-        OrbMood.NEEDS_YOU -> AttentionCue.NEEDS_YOU
-        OrbMood.FAILED -> AttentionCue.FAILED
-        // Completion is news only when we saw the agent working; an agent that first appears
-        // as done is old state, not a fresh result.
-        OrbMood.DONE ->
-            if (before == OrbMood.WORKING || before == OrbMood.MONITORING || before == OrbMood.NEEDS_YOU) {
-                AttentionCue.FINISHED
-            } else null
-        else -> null
+    private fun cueFor(before: Seen?, after: Seen): AttentionCue? {
+        if (before != null && before.mood == after.mood) {
+            // Still waiting, but on a new request. Other moods stay quiet: a finish or failure
+            // missed this way costs little, and when Orca moves those clocks is not established.
+            val askedAgain = after.mood == OrbMood.NEEDS_YOU &&
+                before.since > 0L && after.since > 0L && before.since != after.since
+            return if (askedAgain) AttentionCue.NEEDS_YOU else null
+        }
+        val was = before?.mood
+        return when (after.mood) {
+            // A newly seen agent that already needs the user (or failed) is still news.
+            OrbMood.NEEDS_YOU -> AttentionCue.NEEDS_YOU
+            OrbMood.FAILED -> AttentionCue.FAILED
+            // Completion is news only when we saw the agent working; an agent that first appears
+            // as done is old state, not a fresh result.
+            OrbMood.DONE ->
+                if (was == OrbMood.WORKING || was == OrbMood.MONITORING || was == OrbMood.NEEDS_YOU) {
+                    AttentionCue.FINISHED
+                } else null
+            else -> null
+        }
     }
 }

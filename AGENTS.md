@@ -33,7 +33,7 @@ Orca 的 PICO 空间版：
 - **ECS 资源所有权**：`destroy(true)` 会释放实体拥有的资源。多个实体共享的资源要 `toGlobal()`，并在 `OrbitScene.destroy()` 里 `close()`；不要复用已销毁实体上的资源句柄。违反这条会导致整个应用崩溃（工作台也会一起退出）。`OrbitSystem` 在帧之间保留它驱动的实体和组件（不再每帧查询），所以 `OrbitScene` 里新建、销毁或改挂这类实体（星球、核心、转盘、朝向框、连线）的地方都要调用 `OrbitEntities.changed()`；星球的位置也只经 `place()` 改，系统靠 `OrbComponent.shown` 而不是回读 transform。
 - **无障碍**：新增的 3D 元素必须设置 `AccessibilityComponent` 和 `setAccessibilityActions`，`semanticId` 只能是字面量或文件内的 `const`，动作要与手势调用同一个业务函数。
 - 动态无障碍组件（星球、星球标签）在 contract 里**按源码位置锚定**。如果改动了 `OrbitScene.publishOrbSemantics` 或 `AgentOrbitWindow.syncScene` 中标签调用点**之前**的行，需要重新锚定（见下文"验证"一节）。
-- **提醒规则只放在 `core/AttentionPolicy`**：什么时候闪烁、响、弹通知条，什么时候停，都由它决定（时钟由调用方注入，规则有单元测试）。界面和 `AgentHub` 只执行它给出的动作，不要在界面里另加计时或判断。
+- **提醒规则只放在 `core/AttentionPolicy`**：什么时候闪烁、响、弹通知条，什么时候停，都由它决定（时钟由调用方注入，规则有单元测试）。界面和 `AgentHub` 只执行它给出的动作，不要在界面里另加计时或判断。哪些变化算新消息由 `core/AttentionTracker` 判断，包括中间状态没读到、只看得出 `stateSince` 变了的再次请求；所以送进去的 `stateSince` 在同一次等待中不能变（示例数据从预览开始的时间算起）。
 - **日志**：注意力、拖拽和写回相关的日志只记动作类型、数量、距离和结果，不记标题、pane key 或 worktree id。桥上报的错误只记错误码，不记页面给的文字。
 - **写回 Orca**：清除（`agentActivity.clear`）和已读（`agentActivity.setRead`）会改用户的 Orca，只能由明确的用户操作触发（手势、按钮、无障碍动作）。它们经 `AgentHub.commands` 交给数据源所在工作台的 Orca Web 执行；命令只带 pane key，桥回报结果时不带 key。清除先进 5 秒撤销窗口（规则在 `core/ClearQueue`）：星球立刻消失，星图核心下方的消息面板给出"撤销"按钮（`AgentHub.undoClear`）；窗口内智能体状态变了或开始新一轮就取消，到期由 `AgentHub` 自己的计时器发命令，星图关了也照发。清除后的乐观隐藏只影响显示：`AgentHub.publish` 用完整快照判断新消息，隐藏从命令真正发出时算 15 秒，到期会主动刷新。
 - **`AgentHub` 的测试**：`AgentHub` 的时钟、日志和协程调度器都从 `data/HubEnvironment` 取（应用里固定是 `HubEnvironment.device()`），不要在里面直接调用 `SystemClock`、`System.currentTimeMillis()`、`Log` 或 `Dispatchers.Main`；新增的状态要在 `resetForTest` 里复位。测试用 `data/AgentHubRule`：每个测试拿到一个新的 hub，跑在虚拟时间上（`advance`），可以记录日志和各个流（`record`）；只断言流的值和发出的命令，不读私有字段。

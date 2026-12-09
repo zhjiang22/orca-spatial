@@ -118,6 +118,49 @@ class AgentHubTest {
     }
 
     @Test
+    fun anAgentThatAsksAgainBetweenTwoReadsAsksAfresh() {
+        // As measured on the emulator: the agent asks for permission, the user opens it here and
+        // approves, and 4 s after its first request it asks for the next one. The bridge read the
+        // first request at once but the second only on its next poll, 8 s later, so the work in
+        // between fell between two reads: both find it waiting, only Orca's state clock moved.
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        AgentHub.registerSource(A, ORIGIN_A)
+        workbench("front", origin = ORIGIN_A, sighted = true, focused = true)
+        snapshot(A, Row("a1", WORKING, stateSince = EPOCH - 30_000))
+        snapshot(A, Row("a1", PERMISSION, stateSince = EPOCH - 400))
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open("a1"))
+        assertTrue(attentionOf("a1").acknowledged)
+        actions.clear()
+
+        hub.advance(8_000)
+        snapshot(A, Row("a1", PERMISSION, stateSince = EPOCH + 3_600))
+        assertEquals(
+            "a new request flashes (without a chime: 8 s after the first one's)",
+            listOf(AttentionAction.Flash(mapOf("a1" to AttentionCue.NEEDS_YOU))),
+            actions,
+        )
+        val asked = attentionOf("a1")
+        assertFalse(asked.acknowledged)
+        assertEquals(AttentionLevel.NOTICE, asked.level)
+        assertEquals(EPOCH + 3_600, asked.since)
+
+        hub.advance(45_000)
+        assertEquals(
+            "and escalates like any new request",
+            listOf(NudgeRequest("front", AttentionAction.Nudge("a1", "Agent a1", EPOCH + 3_600))),
+            nudges,
+        )
+        assertEquals(AttentionLevel.NUDGE, attentionOf("a1").level)
+        hub.advance(135_000) // 3 min after the second request
+        assertEquals(
+            AttentionAction.Chime(AttentionCue.NEEDS_YOU, "a1", count = 1, volume = 0.6f, reminder = true),
+            actions.last(),
+        )
+        assertEquals(AttentionLevel.INSIST, attentionOf("a1").level)
+    }
+
+    @Test
     fun aNewOwnerStartsFromABaselineToo() {
         val actions = hub.record(AgentHub.actions)
         val nudges = hub.record(AgentHub.nudges)

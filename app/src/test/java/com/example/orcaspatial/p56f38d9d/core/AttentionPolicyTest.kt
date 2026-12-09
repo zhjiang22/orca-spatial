@@ -122,6 +122,120 @@ class AttentionPolicyTest {
         )
     }
 
+    /** How far the first request (since 600, news at 1 s) got before the agent asked again. */
+    private class History(val name: String, val reached: (AttentionItem) -> Boolean, val play: (Rig) -> Long)
+
+    @Test
+    fun askingAgainUnseenStartsOverWhereverTheFirstRequestGot() {
+        // Each history returns when the next read comes: it finds the agent waiting again, its
+        // state clock one second earlier. The work in between fell between two reads.
+        val histories = listOf(
+            History("handled here", { it.acknowledged && it.level == AttentionLevel.QUIET }) { rig ->
+                rig.policy.acknowledge("a")
+                15_000L
+            },
+            History("snoozed", { it.snoozed }) { rig ->
+                rig.policy.snooze("a", 5_000)
+                15_000L
+            },
+            History("seen in the orbit", { it.seen }) { rig ->
+                rig.run(1_000, 4_000, orbitInView = true)
+                15_000L
+            },
+            History("nudged", { it.level == AttentionLevel.NUDGE }) { rig ->
+                rig.run(1_000, 50_000)
+                50_000L
+            },
+            History("insisting", { it.level == AttentionLevel.INSIST }) { rig ->
+                rig.run(1_000, 200_000)
+                200_000L
+            },
+        )
+        for (history in histories) {
+            val rig = Rig()
+            rig.snapshot(0, agent("a", AgentStatus.WORKING, stateSince = 1))
+            rig.snapshot(1_000, agent("a", AgentStatus.PERMISSION, stateSince = 600))
+            val at = history.play(rig)
+            assertTrue(history.name, history.reached(rig.policy.item("a")!!))
+            val since = at - 1_000
+
+            assertEquals(
+                history.name,
+                listOf(Flash(mapOf("a" to AttentionCue.NEEDS_YOU)), Chime(AttentionCue.NEEDS_YOU, "a", 1, 1f, reminder = false)),
+                rig.snapshot(at, agent("a", AgentStatus.PERMISSION, stateSince = since)),
+            )
+            assertEquals(
+                history.name,
+                AttentionItem(
+                    "a", "Agent a", AgentStatus.PERMISSION, "ws-a", "wt-a", since,
+                    AttentionLevel.NOTICE, seen = false, acknowledged = false, snoozedUntil = 0L,
+                ),
+                rig.policy.item("a"),
+            )
+            // A whole new ladder: its pop-up and both reminders, and no old snooze ending.
+            assertEquals(
+                history.name,
+                listOf(at + 45_000 to Nudge("a", "Agent a", since), at + 180_000 to reminder("a"), at + 360_000 to reminder("a")),
+                rig.runTimed(at, at + 20 * 60_000),
+            )
+        }
+    }
+
+    @Test
+    fun askingAgainUnseenInsideTheCooldownFlashesWithoutAChimeAndStartsOver() {
+        // As measured: the user approved at once, and the next request came 4 s after the first
+        // but was read only on the next poll, 8 s after it.
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING, stateSince = 1))
+        rig.snapshot(1_000, agent("a", AgentStatus.PERMISSION, stateSince = 600))
+        rig.policy.acknowledge("a")
+        assertEquals(
+            listOf(Flash(mapOf("a" to AttentionCue.NEEDS_YOU))),
+            rig.snapshot(9_000, agent("a", AgentStatus.PERMISSION, stateSince = 4_600)),
+        )
+        val item = rig.policy.item("a")!!
+        assertEquals(AttentionLevel.NOTICE, item.level)
+        assertFalse(item.acknowledged)
+        assertEquals(4_600L, item.since)
+        assertEquals(
+            listOf(54_000L to Nudge("a", "Agent a", 4_600), 189_000L to reminder("a"), 369_000L to reminder("a")),
+            rig.runTimed(9_000, 9_000 + 20 * 60_000),
+        )
+    }
+
+    @Test
+    fun aSteadyOrMissingStateClockLeavesTheRequestAsItWas() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING, stateSince = 1), agent("b", AgentStatus.WORKING))
+        rig.snapshot(1_000, agent("a", AgentStatus.PERMISSION, stateSince = 600), agent("b", AgentStatus.PERMISSION))
+        rig.policy.acknowledge("a")
+        rig.policy.acknowledge("b")
+        // Read again and again: a's clock unchanged, then gone, then back; b's host starts sending one.
+        listOf(600L to 9_000L, 0L to 9_000L, 40_000L to 0L).forEachIndexed { n, (a, b) ->
+            val now = 15_000L * (n + 1)
+            assertTrue(rig.snapshot(now, agent("a", AgentStatus.PERMISSION, a), agent("b", AgentStatus.PERMISSION, b)).isEmpty())
+        }
+        listOf("a", "b").forEach { id ->
+            val item = rig.policy.item(id)!!
+            assertTrue(item.acknowledged)
+            assertEquals(AttentionLevel.QUIET, item.level)
+        }
+        assertTrue(rig.run(45_000, 20 * 60_000).isEmpty())
+    }
+
+    @Test
+    fun anAgentWaitingAtConnectThatAsksAgainLaterIsNews() {
+        val rig = Rig()
+        assertTrue("a baseline, state clock or not", rig.snapshot(0, agent("a", AgentStatus.PERMISSION, stateSince = 1)).isEmpty())
+        assertEquals(AttentionLevel.QUIET, rig.policy.item("a")?.level)
+        assertEquals(
+            listOf(Flash(mapOf("a" to AttentionCue.NEEDS_YOU)), Chime(AttentionCue.NEEDS_YOU, "a", 1, 1f, reminder = false)),
+            rig.snapshot(30_000, agent("a", AgentStatus.PERMISSION, stateSince = 29_000)),
+        )
+        assertEquals(AttentionLevel.NOTICE, rig.policy.item("a")?.level)
+        assertEquals(listOf(75_000L to Nudge("a", "Agent a", 29_000)), rig.runTimed(30_000, 80_000))
+    }
+
     @Test
     fun failuresAndFinishesInsideTheCooldownFlashWithoutAChime() {
         val rig = Rig()
