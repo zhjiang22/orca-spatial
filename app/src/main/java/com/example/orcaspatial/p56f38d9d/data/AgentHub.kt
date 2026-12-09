@@ -1,7 +1,6 @@
 package com.example.orcaspatial.p56f38d9d.data
 
-import android.os.SystemClock
-import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.example.orcaspatial.p56f38d9d.core.AgentSnapshot
 import com.example.orcaspatial.p56f38d9d.core.AgentStatus
 import com.example.orcaspatial.p56f38d9d.core.AgentSummary
@@ -19,9 +18,9 @@ import com.example.orcaspatial.p56f38d9d.core.UndoableClear
 import com.example.orcaspatial.p56f38d9d.core.WorkbenchRouting
 import com.example.orcaspatial.p56f38d9d.core.WorkbenchWindowInfo
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,7 +102,9 @@ object AgentHub {
     private const val TAG = "OrcaAgentHub"
     /** Statuses Orca's "Clear" accepts and "read" applies to: the turn is over. */
     private val FINISHED = setOf(AgentStatus.DONE, AgentStatus.FAILED, AgentStatus.INTERRUPTED, AgentStatus.UNCONFIRMED)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** Clocks, log and dispatcher: always [HubEnvironment.device] in the app; see [resetForTest]. */
+    private var env = HubEnvironment.device()
+    private var scope = CoroutineScope(SupervisorJob() + env.dispatcher)
 
     private val liveSnapshot = MutableStateFlow(AgentSnapshot.EMPTY)
     private val shownSnapshot = MutableStateFlow(AgentSnapshot.EMPTY)
@@ -186,11 +187,15 @@ object AgentHub {
     private val sourceOrigins = HashMap<String, String>()
 
     init {
+        startClock()
+    }
+
+    private fun startClock() {
         // The attention ladder runs on wall-clock time: escalation, "seen" and snooze expiry.
         scope.launch {
             while (isActive) {
                 delay(1_000)
-                dispatch(policy.tick(System.currentTimeMillis(), quietMode.value, orbitInView && orbitWindows.value > 0))
+                dispatch(policy.tick(env.wallMillis(), quietMode.value, orbitInView && orbitWindows.value > 0))
                 refreshAttention()
                 checkLink()
             }
@@ -200,9 +205,9 @@ object AgentHub {
     /** A message from the bridge of one Workbench WebView ([sourceId] is unique per WebView). */
     fun onBridgeMessage(sourceId: String, raw: String) {
         val mine = owner == null || owner == sourceId
-        val now = SystemClock.elapsedRealtime()
-        when (val message = BridgeProtocol.parse(raw, System.currentTimeMillis())) {
-            null -> Log.w(TAG, "Ignored an unrecognized bridge message")
+        val now = env.monotonicMillis()
+        when (val message = BridgeProtocol.parse(raw, env.wallMillis())) {
+            null -> env.log.w(TAG, "Ignored an unrecognized bridge message")
             BridgeMessage.Hello -> if (mine && linkState.value !is LiveLinkState.Live) linkState.value = LiveLinkState.AwaitingPairing
             // A read with nothing new: the source's last snapshot is still current.
             BridgeMessage.Heartbeat -> if (sourceId in sourceSnapshots) {
@@ -213,12 +218,12 @@ object AgentHub {
                 if (sourceId in sourceSnapshots) linkHealth.onFailure(sourceId, message.code)
                 if (mine) {
                     // The error code only: the page's error text never reaches the log.
-                    Log.w(TAG, "Bridge error: ${message.code}")
+                    env.log.w(TAG, "Bridge error: ${message.code}")
                     linkState.value = LiveLinkState.Degraded(message.code)
                 }
             }
             is BridgeMessage.Command -> if (mine) {
-                Log.i(TAG, "Command ${message.method}: " + if (message.ok) "ok" else "failed (${message.code ?: "no code"})")
+                env.log.i(TAG, "Command ${message.method}: " + if (message.ok) "ok" else "failed (${message.code ?: "no code"})")
                 if (!message.ok && message.method == "agentActivity.clear" && pendingClears.forgetCommitted()) {
                     // Orca refused: show the agents sent to it again (clears still in their undo window stay).
                     if (!demoEnabled.value) publish(liveSnapshot.value)
@@ -236,7 +241,7 @@ object AgentHub {
                     cappedWorktrees = message.cappedWorktrees
                     // Counts only. Those workspaces show in the "not loaded" count.
                     if (cappedWorktrees > 0) {
-                        Log.w(TAG, "Agent cap reached: ${message.snapshot.agents.size} agents shown, $cappedWorktrees workspaces left out")
+                        env.log.w(TAG, "Agent cap reached: ${message.snapshot.agents.size} agents shown, $cappedWorktrees workspaces left out")
                     }
                 }
             }
@@ -248,7 +253,7 @@ object AgentHub {
      * reports errors or has been silent too long, live again once it reads successfully. Runs on
      * the 1 s clock and whenever the owner's bridge speaks.
      */
-    private fun checkLink(now: Long = SystemClock.elapsedRealtime()) {
+    private fun checkLink(now: Long = env.monotonicMillis()) {
         linkHealth.retain(sourceSnapshots.keys)
         val source = owner ?: return
         val current = linkState.value
@@ -261,9 +266,9 @@ object AgentHub {
         }
         if (next == current) return
         if (next is LiveLinkState.Live) {
-            Log.i(TAG, "Link live again")
+            env.log.i(TAG, "Link live again")
         } else if (current is LiveLinkState.Live) {
-            Log.w(TAG, "Link degraded: ${(next as LiveLinkState.Degraded).message}")
+            env.log.w(TAG, "Link degraded: ${(next as LiveLinkState.Degraded).message}")
         }
         linkState.value = next
     }
@@ -298,7 +303,7 @@ object AgentHub {
         // them on again from the Agent Orbit's toolbar.
         if (demoEnabled.value) {
             stopDemo()
-            Log.i(TAG, "Sample agents off: live data took over")
+            env.log.i(TAG, "Sample agents off: live data took over")
         }
         applyLive(sourceSnapshots.getValue(sourceId))
     }
@@ -333,11 +338,11 @@ object AgentHub {
         // A new preview starts with every sample agent (some never change status by themselves).
         demoCleared.clear()
         demoJob?.cancel()
-        val started = SystemClock.elapsedRealtime()
+        val started = env.monotonicMillis()
         demoJob = scope.launch {
             while (isActive) {
-                val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
-                publish(DemoAgents.snapshotAt(elapsed, System.currentTimeMillis()))
+                val elapsed = (env.monotonicMillis() - started) / 1000
+                publish(DemoAgents.snapshotAt(elapsed, env.wallMillis()))
                 delay(1000)
             }
         }
@@ -357,7 +362,7 @@ object AgentHub {
 
     /** The Agent Orbit window entered or left the user's field of view. */
     fun setOrbitInView(inView: Boolean) {
-        if (orbitInView != inView) Log.i(TAG, "Agent Orbit in view: $inView")
+        if (orbitInView != inView) env.log.i(TAG, "Agent Orbit in view: $inView")
         orbitInView = inView
     }
 
@@ -419,7 +424,7 @@ object AgentHub {
 
     /** "Remind me later" for a waiting agent. */
     fun snooze(agentId: String): Boolean {
-        val snoozed = policy.snooze(agentId, System.currentTimeMillis())
+        val snoozed = policy.snooze(agentId, env.wallMillis())
         if (snoozed) refreshAttention()
         return snoozed
     }
@@ -442,7 +447,7 @@ object AgentHub {
                 focusRequests.tryEmit(FocusRequest(worktree, window))
                 return OpenResult.FOCUSED_IN_WORKBENCH
             }
-            Log.i(TAG, "Open: no Workbench shows the agent's server, selecting it in the orbit")
+            env.log.i(TAG, "Open: no Workbench shows the agent's server, selecting it in the orbit")
         }
         selectRequests.tryEmit(agentId)
         return OpenResult.SHOWN_IN_ORBIT
@@ -472,7 +477,7 @@ object AgentHub {
             SnapshotSource.NONE -> return false
         }
         if (queue.request(agent, clearClock())) {
-            Log.i(TAG, "Clear requested (${shown.source.name.lowercase()}), final in ${ClearQueue.UNDO_MILLIS / 1000} s unless undone")
+            env.log.i(TAG, "Clear requested (${shown.source.name.lowercase()}), final in ${ClearQueue.UNDO_MILLIS / 1000} s unless undone")
             publish(shown)
             scheduleClearCheck()
         }
@@ -484,14 +489,14 @@ object AgentHub {
         val shown = unfiltered
         val queue = if (shown.source == SnapshotSource.DEMO) demoCleared else pendingClears
         if (!queue.undo(agentId)) return false
-        Log.i(TAG, "Clear undone (${shown.source.name.lowercase()})")
+        env.log.i(TAG, "Clear undone (${shown.source.name.lowercase()})")
         publish(shown)
         scheduleClearCheck()
         return true
     }
 
     /** Clears are timed on a monotonic clock, so a wall-clock change cannot stretch an undo window. */
-    private fun clearClock(): Long = SystemClock.elapsedRealtime()
+    private fun clearClock(): Long = env.monotonicMillis()
 
     private fun scheduleClearCheck() {
         clearTimer?.cancel()
@@ -514,16 +519,16 @@ object AgentHub {
         val before = pendingClears.size
         // Live snapshots are not published in preview mode: catch up before sending anything.
         val cancelled = pendingClears.reconcile(live.agents, now)
-        if (cancelled > 0) Log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+        if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
         val due = pendingClears.commitDue(now)
         val source = owner
         if (due.isNotEmpty() && source != null) {
             // Pane keys only.
             due.forEach { commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.CLEAR, listOf(it))) }
-            Log.i(TAG, "Clear sent x${due.size}")
+            env.log.i(TAG, "Clear sent x${due.size}")
         }
         val kept = demoCleared.commitDue(now)
-        if (kept.isNotEmpty()) Log.i(TAG, "Sample clear final x${kept.size}")
+        if (kept.isNotEmpty()) env.log.i(TAG, "Sample clear final x${kept.size}")
         if (pendingClears.size != before && !demoEnabled.value) {
             publish(live)
         } else {
@@ -549,12 +554,12 @@ object AgentHub {
         val source = owner ?: return
         // Up to the turn the headset showed: a newer turn that arrived meanwhile stays unread.
         commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.MARK_READ, listOf(agentId), agent.stateSince))
-        Log.i(TAG, "Mark read requested")
+        env.log.i(TAG, "Mark read requested")
     }
 
     private fun publish(snapshot: AgentSnapshot) {
         unfiltered = snapshot
-        val now = System.currentTimeMillis()
+        val now = env.wallMillis()
         val visible = hideCleared(snapshot, now)
         shownSnapshot.value = visible
         // News is judged on everything the source sent: an agent hidden for a moment (a clear in
@@ -571,7 +576,7 @@ object AgentHub {
     private fun hideCleared(snapshot: AgentSnapshot, @Suppress("UNUSED_PARAMETER") now: Long): AgentSnapshot {
         val queue = if (snapshot.source == SnapshotSource.DEMO) demoCleared else pendingClears
         val cancelled = queue.reconcile(snapshot.agents, clearClock())
-        if (cancelled > 0) Log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+        if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
         refreshUndo(snapshot.source)
         val hidden = queue.hidden
         return if (hidden.isEmpty()) snapshot else snapshot.copy(agents = snapshot.agents.filter { it.id !in hidden })
@@ -580,7 +585,7 @@ object AgentHub {
     private fun dispatch(actions: List<AttentionAction>) {
         actions.forEach { action ->
             // Kinds and counts only: titles and ids stay out of the log.
-            Log.i(TAG, "Attention: " + when (action) {
+            env.log.i(TAG, "Attention: " + when (action) {
                 is AttentionAction.Flash -> "flash ${action.cues.values.groupingBy { it }.eachCount()}"
                 is AttentionAction.Chime -> "chime ${action.cue} x${action.count} " +
                     (if (action.agentId == null) "from core" else "from orb") + " volume=${action.volume} reminder=${action.reminder}"
@@ -600,5 +605,41 @@ object AgentHub {
     private fun refreshAttention() {
         val items = policy.items
         if (items != attentionItems.value) attentionItems.value = items
+    }
+
+    /**
+     * Unit tests only: the hub as a new process has it, running on [environment]. Cancels every
+     * timer of the old environment (the 1 s clock, the sample feed, the clear timer), forgets every
+     * source, window and clear, and starts the 1 s clock again. Keep it in step with the state above.
+     */
+    @VisibleForTesting
+    internal fun resetForTest(environment: HubEnvironment) {
+        scope.cancel()
+        env = environment
+        scope = CoroutineScope(SupervisorJob() + env.dispatcher)
+        demoJob = null
+        clearTimer = null
+        liveSnapshot.value = AgentSnapshot.EMPTY
+        shownSnapshot.value = AgentSnapshot.EMPTY
+        linkState.value = LiveLinkState.Offline
+        demoEnabled.value = false
+        quietMode.value = false
+        attentionItems.value = emptyList()
+        orbitWindows.value = 0
+        orbitInView = false
+        tracker.reset()
+        policy.reset()
+        sourceSnapshots.clear()
+        owner = null
+        linkHealth.retain(emptySet())
+        cappedWorktrees = 0
+        unfiltered = AgentSnapshot.EMPTY
+        pendingClears.clear()
+        demoCleared.clear()
+        undoState.value = null
+        workbenches.clear()
+        focusOrder.clear()
+        sourceOrigins.clear()
+        startClock()
     }
 }
