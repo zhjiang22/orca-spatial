@@ -36,6 +36,7 @@ Orca 的 PICO 空间版：
 - **提醒规则只放在 `core/AttentionPolicy`**：什么时候闪烁、响、弹通知条，什么时候停，都由它决定（时钟由调用方注入，规则有单元测试）。界面和 `AgentHub` 只执行它给出的动作，不要在界面里另加计时或判断。
 - **日志**：注意力、拖拽和写回相关的日志只记动作类型、数量、距离和结果，不记标题、pane key 或 worktree id。桥上报的错误只记错误码，不记页面给的文字。
 - **写回 Orca**：清除（`agentActivity.clear`）和已读（`agentActivity.setRead`）会改用户的 Orca，只能由明确的用户操作触发（手势、按钮、无障碍动作）。它们经 `AgentHub.commands` 交给数据源所在工作台的 Orca Web 执行；命令只带 pane key，桥回报结果时不带 key。清除先进 5 秒撤销窗口（规则在 `core/ClearQueue`）：星球立刻消失，星图核心下方的消息面板给出"撤销"按钮（`AgentHub.undoClear`）；窗口内智能体状态变了或开始新一轮就取消，到期由 `AgentHub` 自己的计时器发命令，星图关了也照发。清除后的乐观隐藏只影响显示：`AgentHub.publish` 用完整快照判断新消息，隐藏从命令真正发出时算 15 秒，到期会主动刷新。
+- **`AgentHub` 的测试**：`AgentHub` 的时钟、日志和协程调度器都从 `data/HubEnvironment` 取（应用里固定是 `HubEnvironment.device()`），不要在里面直接调用 `SystemClock`、`System.currentTimeMillis()`、`Log` 或 `Dispatchers.Main`；新增的状态要在 `resetForTest` 里复位。测试用 `data/AgentHubRule`：每个测试拿到一个新的 hub，跑在虚拟时间上（`advance`），可以记录日志和各个流（`record`）；只断言流的值和发出的命令，不读私有字段。
 - **移除星球**：`retireOrb` 先立即去掉无障碍组件、碰撞和点击目标，再淡出。淡出靠每帧系统推进，淡完要等下一次同步或窗口的 15 秒时钟才销毁；星图不在视野里、或实时数据长时间不变时，淡出中的实体可能留一阵，所以不能让它继续出现在无障碍树里或接住捏合。
 - **视角**：SDK 6.3.4 只有注册了 `VolumeViewPointListener` 才会更新 `viewpoint` 状态，`AgentOrbitWindow` 里的空监听器不能删。系统的 `Left` 指用户站在体积自己的左侧（场景 +x），对应偏航 +90°。
 - **深链**：PICO 的空间 Activity 不能设置 `launchMode`。`orcaspatial://` 链接由无界面的 `platform/LinkActivity` 接收，再交给已打开的工作台弹窗确认；不要把 VIEW intent-filter 加回 `LaunchActivity`，否则一个链接会多开一个工作台。
