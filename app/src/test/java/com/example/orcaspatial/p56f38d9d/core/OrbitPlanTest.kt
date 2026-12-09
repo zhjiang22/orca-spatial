@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.hypot
+import kotlin.random.Random
 
 class OrbitPlanTest {
     private fun agent(id: String, status: AgentStatus, childOf: String? = null, sortAt: Long = 0) =
@@ -133,5 +134,46 @@ class OrbitPlanTest {
             agent("y", AgentStatus.IDLE),
         )
         assertEquals(OrbitLayout.layout(agents), OrbitLayout.layout(agents.reversed()))
+    }
+
+    @Test
+    fun aBusyAgentDoesNotSwapPlacesWithItsNeighbour() {
+        // Orca bumps an agent's recency on every tool call. Ordering the ring by recency swapped
+        // these two orbs (half a turn each) every time the other one worked.
+        val before = listOf(agent("a", AgentStatus.WORKING, sortAt = 2), agent("b", AgentStatus.WORKING, sortAt = 1))
+        val after = listOf(agent("a", AgentStatus.WORKING, sortAt = 2), agent("b", AgentStatus.WORKING, sortAt = 3))
+        assertEquals(OrbitLayout.layout(before).slots, OrbitLayout.layout(after).slots)
+    }
+
+    @Test
+    fun ringAndSatelliteSlotsIgnoreRecency() {
+        fun agents(seed: Int): List<AgentSummary> {
+            val random = Random(seed)
+            fun at() = random.nextLong(0, 1_000_000)
+            return listOf(
+                agent("c", AgentStatus.WORKING, sortAt = at()),
+                agent("w1", AgentStatus.WORKING, childOf = "c", sortAt = at()),
+                agent("w2", AgentStatus.DONE, childOf = "c", sortAt = at()),
+                agent("w3", AgentStatus.MONITORING, childOf = "c", sortAt = at()),
+            ) + (0 until 12).map { agent("k$it", AgentStatus.WORKING, sortAt = at()) } +
+                (0 until 4).map { agent("d$it", if (it % 2 == 0) AgentStatus.DONE else AgentStatus.FAILED, sortAt = at()) } +
+                (0 until 3).map { agent("i$it", AgentStatus.IDLE, sortAt = at()) }
+        }
+        val first = OrbitLayout.layout(agents(1))
+        assertTrue("the active band overflows onto a second ring", first.slots.any { it.band == OrbitLayout.Band.ACTIVE && it.ring == 1 })
+        (2..6).forEach { seed -> assertEquals("seed $seed", first.slots.toSet(), OrbitLayout.layout(agents(seed)).slots.toSet()) }
+    }
+
+    @Test
+    fun theAttentionArcStillPutsTheMostRecentRequestInFront() {
+        fun frontOf(agents: List<AgentSummary>) =
+            OrbitLayout.layout(agents).slots.single { it.band == OrbitLayout.Band.ATTENTION && it.baseAngle == 0.0 }.agentId
+        val waiting = listOf(
+            agent("p", AgentStatus.WAITING, sortAt = 1),
+            agent("q", AgentStatus.WAITING, sortAt = 2),
+            agent("r", AgentStatus.WAITING, sortAt = 0),
+        )
+        assertEquals("q", frontOf(waiting))
+        assertEquals("p", frontOf(listOf(waiting[0].copy(sortAt = 3)) + waiting.drop(1)))
     }
 }

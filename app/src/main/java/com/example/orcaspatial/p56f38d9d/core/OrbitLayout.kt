@@ -47,8 +47,15 @@ data class OrbSlot(
     val satellite: Boolean get() = parentId != null
 
     fun positionAt(timeSeconds: Double): Vec3 {
+        val p = MutableVec3()
+        positionAt(timeSeconds, p)
+        return Vec3(p.x, p.y, p.z)
+    }
+
+    /** [positionAt] written into [out], for per-frame callers that should not allocate. */
+    fun positionAt(timeSeconds: Double, out: MutableVec3) {
         val angle = baseAngle + angularSpeed * timeSeconds
-        return Vec3(
+        out.set(
             x = (radiusMeters * sin(angle)).toFloat(),
             y = baseHeightMeters + (tiltMeters * sin(angle + PI / 2)).toFloat(),
             z = (radiusMeters * cos(angle)).toFloat(),
@@ -129,6 +136,10 @@ object OrbitLayout {
      *
      * - At most [maxOrbs] agents get an orb, in desktop order (most urgent first), and [keep] (the
      *   selected agent) always does; the others are listed in [OrbitPlan.hidden].
+     * - The attention arc is in desktop order too: the most urgent orb is straight ahead.
+     * - Places on an orbit ring, and around a coordinator, follow the agent id, never recency: Orca
+     *   bumps an agent's recency on every tool call, so ordering by it would swap busy orbs across
+     *   the ring. A ring only re-spaces its orbs when its members change.
      * - A worker whose coordinator is shown circles the coordinator's orb. If the worker needs the
      *   user it parks on the attention arc instead, tethered to its coordinator.
      * - Orbit bands never share a radius: a crowded band pushes the bands outside it further out,
@@ -159,13 +170,15 @@ object OrbitLayout {
         val asking = shown.filter { bandOf(it, snoozed) == Band.ATTENTION }
         if (asking.isNotEmpty()) slots += attentionSlots(asking, maxHalfHeight, ::coordinatorOf)
 
-        val satellites = shown.filter { bandOf(it, snoozed) != Band.ATTENTION && coordinatorOf(it) != null }
+        // Ring and satellite places come from this stable order, not from recency (see above).
+        val stable = shown.sortedBy { it.id }
+        val satellites = stable.filter { bandOf(it, snoozed) != Band.ATTENTION && coordinatorOf(it) != null }
         satellites.groupBy { coordinatorOf(it)!! }.forEach { (parentId, members) -> slots += satelliteSlots(parentId, members) }
         val satelliteIds = satellites.mapTo(HashSet()) { it.id }
 
         var outer = 0f
         for (band in ORBIT_BANDS) {
-            val members = shown.filter { it.id !in satelliteIds && bandOf(it, snoozed) == band }
+            val members = stable.filter { it.id !in satelliteIds && bandOf(it, snoozed) == band }
             val start = if (outer > 0f) max(band.baseRadius, outer + RING_GAP_METERS) else band.baseRadius
             val placed = ringSlots(band, members, start)
             slots += placed
