@@ -105,6 +105,8 @@
     <string name="link_confirm_open">Open</string>
     <string name="link_confirm_cancel">Cancel</string>
     <string name="orbit_drop_clear">Release: clear from list</string>
+    <string name="orbit_cleared">Cleared from the list: %1$s</string>
+    <string name="orbit_undo">Undo</string>
     <string name="orbit_clear">Clear from list</string>
     <string name="orbit_hidden">%1$s · %2$d more not shown</string>
     <string name="orbit_unloaded">%1$d workspaces not loaded</string>

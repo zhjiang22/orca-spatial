@@ -8,8 +8,8 @@
       "kind": "entity",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/orbit/OrbitScene.kt",
-        "line": 621,
-        "endLine": 621,
+        "line": 758,
+        "endLine": 758,
         "symbol": "buildCore"
       },
       "semanticId": "orbit.core",
@@ -34,8 +34,8 @@
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 459,
-        "endLine": 459,
+        "line": 468,
+        "endLine": 468,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.details",
@@ -59,8 +59,8 @@
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 469,
-        "endLine": 469,
+        "line": 478,
+        "endLine": 478,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.message",
@@ -84,8 +84,8 @@
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 478,
-        "endLine": 478,
+        "line": 487,
+        "endLine": 487,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.core.label",
@@ -104,13 +104,13 @@
       }
     },
     {
-      "contractId": "entity:204b1cd63cec75c4",
-      "semanticAnchor": "204b1cd63cec75c4",
+      "contractId": "entity:07e8fe223c8e2b07",
+      "semanticAnchor": "07e8fe223c8e2b07",
       "kind": "entity",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/orbit/OrbitScene.kt",
-        "line": 827,
-        "endLine": 845,
+        "line": 965,
+        "endLine": 983,
         "symbol": "publishOrbSemantics"
       },
       "semanticId": "orbit.agent.demo_docs-sweep",
@@ -131,13 +131,13 @@
       }
     },
     {
-      "contractId": "attachment:1e7d175c9885ece4",
-      "semanticAnchor": "1e7d175c9885ece4",
+      "contractId": "attachment:30ff501e72b766be",
+      "semanticAnchor": "30ff501e72b766be",
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 450,
-        "endLine": 450,
+        "line": 459,
+        "endLine": 459,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.agent.demo_docs-sweep.label",
@@ -161,22 +161,22 @@
     {
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/orbit/OrbitScene.kt",
-        "line": 827,
-        "endLine": 845,
+        "line": 965,
+        "endLine": 983,
         "symbol": "publishOrbSemantics"
       },
-      "candidateId": "entity:204b1cd63cec75c4",
+      "candidateId": "entity:07e8fe223c8e2b07",
       "code": "UNRESOLVED_CANDIDATE",
       "message": "setAccessibilityActions semanticId must be a literal or a file-local const string."
     },
     {
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 450,
-        "endLine": 450,
+        "line": 459,
+        "endLine": 459,
         "symbol": "syncScene"
       },
-      "candidateId": "attachment:1e7d175c9885ece4",
+      "candidateId": "attachment:30ff501e72b766be",
       "code": "UNRESOLVED_CANDIDATE",
       "message": "setAccessibilityActions semanticId must be a literal or a file-local const string."
     }

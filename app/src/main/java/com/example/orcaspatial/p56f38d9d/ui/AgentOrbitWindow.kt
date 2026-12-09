@@ -48,6 +48,7 @@ import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
 import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
 import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
+import com.example.orcaspatial.p56f38d9d.core.UndoableClear
 import com.example.orcaspatial.p56f38d9d.core.waitingMinutes
 import com.example.orcaspatial.p56f38d9d.data.AgentHub
 import com.example.orcaspatial.p56f38d9d.data.LiveLinkState
@@ -127,6 +128,7 @@ fun AgentOrbitWindow() {
     val link by AgentHub.link.collectAsState()
     val demo by AgentHub.demo.collectAsState()
     val waitingList by AgentHub.attention.collectAsState()
+    val undo by AgentHub.undoableClear.collectAsState()
     var selectedId by remember { mutableStateOf<String?>(null) }
     var dropHint by remember { mutableStateOf<DropHint?>(null) }
     val scene = remember { OrbitScene() }
@@ -212,6 +214,9 @@ fun AgentOrbitWindow() {
         link is LiveLinkState.Live -> stringResource(R.string.orbit_empty)
         else -> stringResource(R.string.orbit_waiting)
     }
+    // A clear that can still be taken back rides on the message panel, with an Undo button.
+    val undoText = undo?.let { stringResource(R.string.orbit_cleared, it.title) }
+    val panelText = listOfNotNull(message, undoText).joinToString("\n").ifEmpty { null }
     val currentSnapshot by rememberUpdatedState(snapshot)
     val currentWaiting by rememberUpdatedState(waiting)
     val detailsSize = panelSize(540.dp, Dp.Unspecified)
@@ -343,7 +348,7 @@ fun AgentOrbitWindow() {
                             }
                         },
                         onDragEnd = {
-                            val result = scene.endDrag()
+                            val result = scene.endDrag(SystemClock.uptimeMillis())
                             Log.i(TAG, "Let go: ${result.javaClass.simpleName}, raw drag (m) x=%.3f y=%.3f z=%.3f".format(dragTotal[0], dragTotal[1], dragTotal[2]))
                             when (result) {
                                 is DropResult.Open -> AgentHub.open(result.agentId)
@@ -394,16 +399,20 @@ fun AgentOrbitWindow() {
                         )
                     }
                 }
-                message?.let { text -> AttachmentPanel(id = MESSAGE_ID, size = null) { FloatingMessage(text) } }
+                if (panelText != null) {
+                    AttachmentPanel(id = MESSAGE_ID, size = null) {
+                        FloatingMessage(message, undo, undoText, onUndo = { id -> AgentHub.undoClear(id) })
+                    }
+                }
                 AttachmentPanel(id = CORE_LABEL_ID, size = null) { CoreLabel(coreLabel, coreLine) }
             },
             initial = { content, attachments ->
                 scene.build(content, fitScale = fitScale)
-                syncScene(content, attachments, scene, currentSnapshot.agents, currentWaiting, selectedId, labelled, message, selected != null, coreLine, a11yText, plan)
+                syncScene(content, attachments, scene, currentSnapshot.agents, currentWaiting, selectedId, labelled, panelText, selected != null, coreLine, a11yText, plan)
             },
             update = { content, attachments ->
                 scene.setFitScale(fitScale)
-                syncScene(content, attachments, scene, snapshot.agents, waiting, selectedId, labelled, message, selected != null, coreLine, a11yText, plan)
+                syncScene(content, attachments, scene, snapshot.agents, waiting, selectedId, labelled, panelText, selected != null, coreLine, a11yText, plan)
             },
         )
     }
@@ -551,16 +560,31 @@ private fun AgentDetails(
     }
 }
 
+/** The orbit's message panel: the empty-state text, the undo prompt of a clear, or both. */
 @Composable
-private fun FloatingMessage(text: String) {
-    Box(
+private fun FloatingMessage(text: String?, undo: UndoableClear?, undoText: String?, onUndo: (String) -> Unit) {
+    Column(
         Modifier
             .clip(RoundedCornerShape(24.dp))
             .backgroundMaterial(enable = true, style = Material.Regular)
             .padding(horizontal = 24.dp, vertical = 16.dp)
             .widthIn(max = 420.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(text, style = PicoTheme.typography.bodyMediumMultiline)
+        if (text != null) Text(text, style = PicoTheme.typography.bodyMediumMultiline)
+        if (undo != null && undoText != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(
+                    undoText,
+                    style = PicoTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // Same business function everywhere: AgentHub.undoClear.
+                Button(onClick = { onUndo(undo.agentId) }, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_undo)) }
+            }
+        }
     }
 }
 

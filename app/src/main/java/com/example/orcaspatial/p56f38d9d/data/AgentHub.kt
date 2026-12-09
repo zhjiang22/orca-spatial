@@ -11,8 +11,10 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionPolicy
 import com.example.orcaspatial.p56f38d9d.core.AttentionTracker
 import com.example.orcaspatial.p56f38d9d.core.BridgeMessage
 import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
+import com.example.orcaspatial.p56f38d9d.core.ClearQueue
 import com.example.orcaspatial.p56f38d9d.core.DemoAgents
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
+import com.example.orcaspatial.p56f38d9d.core.UndoableClear
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,8 +89,6 @@ enum class OpenResult {
  */
 object AgentHub {
     private const val TAG = "OrcaAgentHub"
-    /** How long an agent cleared here stays hidden while Orca has not confirmed the clear. */
-    private const val CLEAR_GRACE_MILLIS = 15_000L
     /** Statuses Orca's "Clear" accepts and "read" applies to: the turn is over. */
     private val FINISHED = setOf(AgentStatus.DONE, AgentStatus.FAILED, AgentStatus.INTERRUPTED, AgentStatus.UNCONFIRMED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -149,13 +149,19 @@ object AgentHub {
     /** What [publish] last received, before agents cleared here were hidden. */
     private var unfiltered: AgentSnapshot = AgentSnapshot.EMPTY
     /**
-     * Live agents cleared here, as they looked then: hidden until Orca confirms the clear (they
-     * leave its list), they change (a new turn), or the grace period ends.
+     * Live agents cleared here, as they looked then. Each is hidden at once, but its command goes
+     * to Orca only when its undo window ends; it then stays hidden until Orca confirms the clear
+     * (the agent leaves its list), the agent changes (a new turn), or the confirmation wait ends.
      */
-    private val pendingClears = HashMap<String, PendingClear>()
-    private class PendingClear(val at: Long, val status: AgentStatus, val since: Long)
-    /** Sample agents cleared in preview mode: hidden until their scripted status changes. */
-    private val demoCleared = HashMap<String, AgentStatus>()
+    private val pendingClears = ClearQueue()
+    /** Sample agents cleared in preview mode: undoable the same way, then hidden until their scripted status changes. */
+    private val demoCleared = ClearQueue(confirmMillis = null, newTurnCancels = false)
+    /** Wakes the hub when the next undo window or confirmation wait ends. */
+    private var clearTimer: Job? = null
+
+    private val undoState = MutableStateFlow<UndoableClear?>(null)
+    /** The latest clear the user can still take back; the Agent Orbit offers Undo for it. */
+    val undoableClear: StateFlow<UndoableClear?> = undoState.asStateFlow()
 
     private val workbenches = LinkedHashMap<String, WorkbenchPresence>()
     /** Workbench ids, most recently focused last. */
@@ -184,9 +190,8 @@ object AgentHub {
             }
             is BridgeMessage.Command -> if (mine) {
                 Log.i(TAG, "Command ${message.method}: " + if (message.ok) "ok" else "failed (${message.code ?: "no code"})")
-                if (!message.ok && message.method == "agentActivity.clear" && pendingClears.isNotEmpty()) {
-                    // Orca refused: show the agent again.
-                    pendingClears.clear()
+                if (!message.ok && message.method == "agentActivity.clear" && pendingClears.forgetCommitted()) {
+                    // Orca refused: show the agents sent to it again (clears still in their undo window stay).
                     if (!demoEnabled.value) publish(liveSnapshot.value)
                 }
             }
@@ -347,29 +352,83 @@ object AgentHub {
     /**
      * Clears a finished agent from Orca's Agents list, like Orca's own "Clear". It changes the
      * user's Orca on every device, so only a gesture, button or accessibility action calls it.
-     * The orb leaves at once; in preview mode the sample agent is hidden locally instead.
+     * The orb leaves at once, but the command waits out an undo window ([undoClear]). The hub's
+     * own timer sends it, so closing the Agent Orbit meanwhile does not drop it. In preview mode
+     * the sample agent is hidden locally instead.
      */
     fun clear(agentId: String): Boolean {
         val shown = unfiltered
         val agent = shown.agents.firstOrNull { it.id == agentId } ?: return false
         if (!canClear(agent)) return false
-        when (shown.source) {
-            SnapshotSource.LIVE -> {
-                val source = owner ?: return false
-                pendingClears[agentId] = PendingClear(System.currentTimeMillis(), agent.status, agent.stateSince)
-                commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.CLEAR, listOf(agentId)))
-                // Orca may never answer (say the page reloads meanwhile): show it again when the grace ends.
-                scope.launch {
-                    delay(CLEAR_GRACE_MILLIS + 50)
-                    if (!demoEnabled.value && pendingClears.isNotEmpty()) publish(liveSnapshot.value)
-                }
-            }
-            SnapshotSource.DEMO -> demoCleared[agentId] = agent.status
+        val queue = when (shown.source) {
+            SnapshotSource.LIVE -> if (owner != null) pendingClears else return false
+            SnapshotSource.DEMO -> demoCleared
             SnapshotSource.NONE -> return false
         }
-        Log.i(TAG, "Clear requested (${shown.source.name.lowercase()})")
-        publish(shown)
+        if (queue.request(agent, clearClock())) {
+            Log.i(TAG, "Clear requested (${shown.source.name.lowercase()}), final in ${ClearQueue.UNDO_MILLIS / 1000} s unless undone")
+            publish(shown)
+            scheduleClearCheck()
+        }
         return true
+    }
+
+    /** Takes back a clear whose undo window is still open: the agent shows again and Orca is never told. */
+    fun undoClear(agentId: String): Boolean {
+        val shown = unfiltered
+        val queue = if (shown.source == SnapshotSource.DEMO) demoCleared else pendingClears
+        if (!queue.undo(agentId)) return false
+        Log.i(TAG, "Clear undone (${shown.source.name.lowercase()})")
+        publish(shown)
+        scheduleClearCheck()
+        return true
+    }
+
+    /** Clears are timed on a monotonic clock, so a wall-clock change cannot stretch an undo window. */
+    private fun clearClock(): Long = SystemClock.elapsedRealtime()
+
+    private fun scheduleClearCheck() {
+        clearTimer?.cancel()
+        clearTimer = null
+        val next = listOfNotNull(pendingClears.nextDeadline(), demoCleared.nextDeadline()).minOrNull() ?: return
+        clearTimer = scope.launch {
+            delay((next - clearClock()).coerceAtLeast(0L))
+            clearTimer = null
+            onClearDeadline()
+        }
+    }
+
+    /**
+     * An undo window or a confirmation wait ended: send the clears that are now final, and show
+     * again the agents whose clear Orca never confirmed.
+     */
+    private fun onClearDeadline() {
+        val now = clearClock()
+        val live = liveSnapshot.value
+        val before = pendingClears.size
+        // Live snapshots are not published in preview mode: catch up before sending anything.
+        val cancelled = pendingClears.reconcile(live.agents, now)
+        if (cancelled > 0) Log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+        val due = pendingClears.commitDue(now)
+        val source = owner
+        if (due.isNotEmpty() && source != null) {
+            // Pane keys only.
+            due.forEach { commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.CLEAR, listOf(it))) }
+            Log.i(TAG, "Clear sent x${due.size}")
+        }
+        val kept = demoCleared.commitDue(now)
+        if (kept.isNotEmpty()) Log.i(TAG, "Sample clear final x${kept.size}")
+        if (pendingClears.size != before && !demoEnabled.value) {
+            publish(live)
+        } else {
+            refreshUndo(shownSnapshot.value.source)
+        }
+        scheduleClearCheck()
+    }
+
+    private fun refreshUndo(source: SnapshotSource) {
+        val latest = (if (source == SnapshotSource.DEMO) demoCleared else pendingClears).latestUndoable()
+        if (undoState.value != latest) undoState.value = latest
     }
 
     /**
@@ -398,21 +457,17 @@ object AgentHub {
         refreshAttention()
     }
 
-    /** Hides agents cleared here until Orca confirms it (or, for samples, their status changes). */
-    private fun hideCleared(snapshot: AgentSnapshot, now: Long): AgentSnapshot {
-        val hidden: Set<String> = if (snapshot.source == SnapshotSource.DEMO) {
-            val byId = snapshot.agents.associateBy { it.id }
-            demoCleared.entries.removeAll { (id, status) -> byId[id]?.status != status }
-            demoCleared.keys
-        } else {
-            val byId = snapshot.agents.associateBy { it.id }
-            pendingClears.entries.removeAll { (id, clear) ->
-                val agent = byId[id]
-                agent == null || now - clear.at > CLEAR_GRACE_MILLIS ||
-                    agent.status != clear.status || agent.stateSince != clear.since
-            }
-            pendingClears.keys
-        }
+    /**
+     * Hides agents cleared here until Orca confirms it (or, for samples, their status changes); a
+     * clear whose agent changed is dropped. Keeps the undo prompt in step. Clears run on
+     * [clearClock], not on the wall-clock [now] the rest of [publish] uses.
+     */
+    private fun hideCleared(snapshot: AgentSnapshot, @Suppress("UNUSED_PARAMETER") now: Long): AgentSnapshot {
+        val queue = if (snapshot.source == SnapshotSource.DEMO) demoCleared else pendingClears
+        val cancelled = queue.reconcile(snapshot.agents, clearClock())
+        if (cancelled > 0) Log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+        refreshUndo(snapshot.source)
+        val hidden = queue.hidden
         return if (hidden.isEmpty()) snapshot else snapshot.copy(agents = snapshot.agents.filter { it.id !in hidden })
     }
 

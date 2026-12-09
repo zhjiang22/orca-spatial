@@ -105,6 +105,8 @@
     <string name="link_confirm_open">打开</string>
     <string name="link_confirm_cancel">取消</string>
     <string name="orbit_drop_clear">松手：从列表清除</string>
+    <string name="orbit_cleared">已从列表清除：%1$s</string>
+    <string name="orbit_undo">撤销</string>
     <string name="orbit_clear">从列表清除</string>
     <string name="orbit_hidden">%1$s · 另有 %2$d 个未显示</string>
     <string name="orbit_unloaded">%1$d 个工作区未加载</string>
