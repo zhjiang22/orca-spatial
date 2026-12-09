@@ -306,6 +306,8 @@ object AgentHub {
             env.log.i(TAG, "Sample agents off: live data took over")
         }
         applyLive(sourceSnapshots.getValue(sourceId))
+        // Its snapshot may be old: its bridge may have failed or gone silent since (LinkHealth).
+        checkLink()
     }
 
     private fun applyLive(snapshot: AgentSnapshot) {

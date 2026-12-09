@@ -240,6 +240,27 @@ class AgentHubTest {
         assertEquals("100 s without a word from the owner", LiveLinkState.Degraded(LinkHealth.STALE), AgentHub.link.value)
     }
 
+    @Test
+    fun aNewOwnerBringsItsOwnLinkHealth() {
+        snapshot(A, Row("a1", WORKING))
+        snapshot(B, Row("b1", WORKING))
+        snapshot(C, Row("c1", WORKING), Row("c2", WORKING))
+        send(B, Bridge.error("stalled"))
+
+        AgentHub.releaseSource(A)
+        assertEquals(listOf("b1"), shown())
+        assertEquals("B's last read failed", LiveLinkState.Degraded("stalled"), AgentHub.link.value)
+        repeat(10) {
+            send(B, Bridge.HEARTBEAT)
+            hub.advance(10_000)
+        }
+        assertEquals(LiveLinkState.Live(1), AgentHub.link.value)
+
+        AgentHub.releaseSource(B)
+        assertEquals(listOf("c1", "c2"), shown())
+        assertEquals("C has been silent for 100 s", LiveLinkState.Degraded(LinkHealth.STALE), AgentHub.link.value)
+    }
+
     // --- 5. Clear and undo ----------------------------------------------------------------------
 
     @Test
