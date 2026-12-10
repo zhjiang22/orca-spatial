@@ -27,9 +27,10 @@ import org.junit.Test
 
 /**
  * How [AgentHub] wires the core rules together: which source feeds the shared state, baselines,
- * sample mode, link health, clears and undo, mark-read, "open in Workbench", and where reminders
- * go. The rules themselves (AttentionPolicy, ClearQueue, LinkHealth, WorkbenchRouting, ...) have
- * their own tests in core/; these assert only what the hub publishes and emits.
+ * sample mode (and real agents behind it), link health, clears and undo, mark-read, "open in
+ * Workbench", and where reminders go. The rules themselves (AttentionPolicy, PreviewInterruption,
+ * ClearQueue, LinkHealth, WorkbenchRouting, ...) have their own tests in core/; these assert only
+ * what the hub publishes and emits.
  */
 class AgentHubTest {
     @get:Rule
@@ -208,24 +209,24 @@ class AgentHubTest {
     }
 
     @Test
-    fun samplesTurnedOnOverLiveDataStayUntilTurnedOff() {
+    fun samplesOverLiveDataStayThroughRealFinishesAndFailures() {
         val actions = hub.record(AgentHub.actions)
-        snapshot(A, Row("a1", WORKING))
+        snapshot(A, Row("a1", WORKING), Row("a2", WORKING))
         AgentHub.setDemo(true)
         assertEquals(SnapshotSource.DEMO, AgentHub.snapshot.value.source)
 
-        snapshot(A, Row("a1", WAITING), Row("a2", WORKING))
-        assertTrue("the owner's snapshots do not end it", AgentHub.demo.value)
-        assertEquals("nor are they shown", SnapshotSource.DEMO, AgentHub.snapshot.value.source)
-        assertEquals("the link still follows them", LiveLinkState.Live(2), AgentHub.link.value)
-        assertEquals("live news is not announced over samples", emptyList<AttentionAction>(), actions)
+        snapshot(A, Row("a1", DONE), Row("a2", FAILED), Row("a3", WORKING))
+        assertTrue("a real finish or failure does not end it", AgentHub.demo.value)
+        assertEquals("nor does it show", SnapshotSource.DEMO, AgentHub.snapshot.value.source)
+        assertEquals("the link still follows the owner", LiveLinkState.Live(3), AgentHub.link.value)
+        assertEquals("nothing is announced over the samples", emptyList<AttentionAction>(), actions)
         hub.advance(2_000)
         assertEquals(SnapshotSource.DEMO, AgentHub.snapshot.value.source)
 
         AgentHub.setDemo(false)
         assertEquals(SnapshotSource.LIVE, AgentHub.snapshot.value.source)
-        assertEquals("the latest live snapshot shows", listOf("a1", "a2"), shown())
-        assertEquals("switching back is a baseline, not news", emptyList<AttentionAction>(), actions)
+        assertEquals("the latest live snapshot shows", listOf("a1", "a2", "a3"), shown())
+        assertEquals("what the agents did behind the preview is not replayed", emptyList<AttentionAction>(), actions)
     }
 
     @Test
@@ -286,6 +287,355 @@ class AgentHubTest {
         assertEquals("it keeps its place on the ladder", AttentionLevel.NOTICE, attentionOf(CHECKOUT).level)
         hub.advance(39_000) // its pop-up is due at second 60
         assertEquals(listOf(CHECKOUT), nudges.map { it.nudge.agentId })
+    }
+
+    @Test
+    fun aLiveSourceLostBehindAPreviewTakesItsLadderAlong() {
+        val nudges = hub.record(AgentHub.nudges)
+        startWaiting("a1") // its pop-up would be due at 45 s
+        AgentHub.setDemo(true)
+        AgentHub.releaseSource(A) // its Workbench closed: nothing live is left to remind about
+        hub.advance(45_000)
+        assertTrue(AgentHub.demo.value)
+        assertEquals(emptyList<NudgeRequest>(), nudges)
+
+        AgentHub.setDemo(false)
+        assertEquals(AgentSnapshot.EMPTY, AgentHub.snapshot.value)
+        assertEquals(LiveLinkState.Offline, AgentHub.link.value)
+        assertTrue(AgentHub.attention.value.isEmpty())
+    }
+
+    @Test
+    fun aLiveSourceTakingOverAPreviewStartsFromABaseline() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        AgentHub.setDemo(true) // on the connect page, before pairing
+        snapshot(A, Row("a1", WAITING))
+        assertFalse(AgentHub.demo.value)
+        assertEquals("waiting at connect is no request", AttentionLevel.QUIET, attentionOf("a1").level)
+
+        AgentHub.setDemo(true) // samples over A's data; then A's Workbench closes and B takes over
+        snapshot(B, Row("b1", WAITING))
+        assertTrue("another Workbench's snapshot changes nothing", AgentHub.demo.value)
+        AgentHub.releaseSource(A)
+        assertFalse(AgentHub.demo.value)
+        assertEquals(listOf("b1"), shown())
+        assertEquals(AttentionLevel.QUIET, attentionOf("b1").level)
+        hub.advance(5 * 60_000L)
+        assertEquals(emptyList<AttentionAction>(), actions)
+        assertEquals(emptyList<NudgeRequest>(), nudges)
+        assertTrue("taking over is no request", hub.log.none { it.contains("live agents need you") })
+    }
+
+    @Test
+    fun samplesOverLiveDataKeepTheirOwnLadder() {
+        val nudges = hub.record(AgentHub.nudges)
+        snapshot(A, Row("a1", WAITING), Row("a2", WORKING)) // a1 waits since the connection: it never asks
+        AgentHub.setDemo(true)
+        hub.advance(60_000) // "Fix checkout rounding bug" waits from second 15; its pop-up comes 45 s later
+        assertTrue(AgentHub.demo.value)
+        val request = nudges.single()
+        assertEquals(CHECKOUT, request.nudge.agentId)
+        assertTrue(request.sample)
+        assertTrue("the samples' ladder is on show", AgentHub.attention.value.all { it.agentId.startsWith("demo:") })
+    }
+
+    @Test
+    fun handlingASampleOverLiveDataActsOnTheSamplesLadder() {
+        val nudges = hub.record(AgentHub.nudges)
+        snapshot(A, Row("a1", WORKING))
+        AgentHub.setDemo(true)
+        hub.advance(20_000) // "Fix checkout rounding bug" waits from second 15
+        AgentHub.open(CHECKOUT)
+        assertTrue(attentionOf(CHECKOUT).acknowledged)
+        hub.advance(45_000)
+        assertEquals("its pop-up, due at second 60, never comes", emptyList<NudgeRequest>(), nudges)
+    }
+
+    // Real agents behind a preview: samples must never hide one that needs the user (design §4.3).
+
+    @Test
+    fun aRealRequestEndsThePreviewAndClimbsTheLadderAsUsual() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        workbench("front", sighted = true, focused = true)
+        snapshot(A, Row("a1", WORKING), Row("a2", WORKING))
+        AgentHub.setDemo(true)
+        hub.advance(5_000)
+
+        val askedAt = hub.wallNow
+        snapshot(A, Row("a1", PERMISSION, stateSince = askedAt), Row("a2", WORKING))
+        assertFalse("a real request ends the preview", AgentHub.demo.value)
+        assertEquals(SnapshotSource.LIVE, AgentHub.snapshot.value.source)
+        assertEquals(listOf("a1", "a2"), shown())
+        assertEquals(
+            "and is announced as if there had been no preview",
+            listOf(flash("a1", AttentionCue.NEEDS_YOU), chime("a1", AttentionCue.NEEDS_YOU)),
+            actions,
+        )
+        assertEquals(AttentionLevel.NOTICE, attentionOf("a1").level)
+        assertEquals(askedAt, attentionOf("a1").since)
+        assertTrue(hub.log.contains(ENDED_BY_A_REQUEST))
+        hub.advance(3_000)
+        assertEquals("the sample feed stopped", listOf("a1", "a2"), shown())
+
+        hub.advance(42_000) // 45 s after the request
+        assertEquals(
+            listOf(NudgeRequest("front", AttentionAction.Nudge("a1", "Agent a1", askedAt), sample = false)),
+            nudges,
+        )
+        assertEquals(AttentionLevel.NUDGE, attentionOf("a1").level)
+        hub.advance(135_000) // 3 min after the request
+        assertEquals(reminder("a1"), actions.last())
+        hub.advance(180_000) // and 6 min
+        assertEquals(listOf(reminder("a1"), reminder("a1")), actions.filter { it is AttentionAction.Chime && it.reminder })
+        assertEquals(AttentionLevel.INSIST, attentionOf("a1").level)
+    }
+
+    @Test
+    fun aRealAgentAskingAgainOrShowingUpWaitingEndsThePreviewToo() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        snapshot(A, Row("a1", WAITING, stateSince = EPOCH - 60_000)) // waiting at connect: quiet
+        AgentHub.setDemo(true)
+        hub.advance(5_000)
+
+        // Answered, and asking again between two reads: still waiting, on a new request.
+        val askedAgainAt = hub.wallNow - 1_000
+        snapshot(A, Row("a1", WAITING, stateSince = askedAgainAt))
+        assertFalse(AgentHub.demo.value)
+        assertEquals(listOf(flash("a1", AttentionCue.NEEDS_YOU), chime("a1", AttentionCue.NEEDS_YOU)), actions)
+        assertEquals(AttentionLevel.NOTICE, attentionOf("a1").level)
+        assertEquals(askedAgainAt, attentionOf("a1").since)
+
+        // An agent the source lists for the first time, already waiting.
+        AgentHub.setDemo(true)
+        actions.clear()
+        hub.advance(5_000)
+        val newAt = hub.wallNow
+        snapshot(A, Row("a1", WAITING, stateSince = askedAgainAt), Row("a2", PERMISSION, stateSince = newAt))
+        assertFalse(AgentHub.demo.value)
+        assertEquals(listOf(flash("a2", AttentionCue.NEEDS_YOU), chime("a2", AttentionCue.NEEDS_YOU)), actions)
+        assertEquals(AttentionLevel.NOTICE, attentionOf("a2").level)
+
+        hub.advance(40_000) // a1's pop-up is due, and a2's comes within the merge window
+        assertEquals(
+            listOf(NudgeRequest(null, AttentionAction.Nudge("a1", "Agent a1", askedAgainAt, count = 2), sample = false)),
+            nudges,
+        )
+    }
+
+    @Test
+    fun aRealRequestInQuietModeEndsThePreviewWithAFlashOnly() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        AgentHub.setQuiet(true)
+        snapshot(A, Row("a1", WORKING))
+        AgentHub.setDemo(true)
+        hub.advance(5_000)
+
+        snapshot(A, Row("a1", WAITING))
+        assertFalse("quiet mode silences a request; it does not hide it", AgentHub.demo.value)
+        assertEquals(listOf(flash("a1", AttentionCue.NEEDS_YOU)), actions)
+        assertEquals(AttentionLevel.NOTICE, attentionOf("a1").level)
+        hub.advance(10 * 60_000L)
+        assertEquals("no pop-up", emptyList<NudgeRequest>(), nudges)
+        assertEquals("no reminder chime", listOf(flash("a1", AttentionCue.NEEDS_YOU)), actions)
+    }
+
+    @Test
+    fun aRealRequestFromAMutedWorktreeEndsThePreviewWithAFlashOnly() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        snapshot(A, Row("a1", WORKING, muted = true))
+        AgentHub.setDemo(true)
+        hub.advance(5_000)
+
+        snapshot(A, Row("a1", WAITING, muted = true))
+        assertFalse(AgentHub.demo.value)
+        assertEquals(listOf(flash("a1", AttentionCue.NEEDS_YOU)), actions)
+        assertTrue(attentionOf("a1").muted)
+        hub.advance(10 * 60_000L)
+        assertEquals("no pop-up", emptyList<NudgeRequest>(), nudges)
+        assertEquals("no reminder chime", listOf(flash("a1", AttentionCue.NEEDS_YOU)), actions)
+    }
+
+    @Test
+    fun aRealAgentAlreadyWaitingEndsThePreviewWhenItsRemindersComeDue() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        workbench("front", sighted = true, focused = true)
+        startWaiting("a1") // asks at 0 s: its pop-up is due at 45 s, its reminder chimes at 3 and 6 min
+        val since = attentionOf("a1").since
+        hub.advance(35_000)
+        AgentHub.setDemo(true)
+        actions.clear()
+
+        hub.advance(9_000)
+        assertTrue("its ladder runs on behind the preview", AgentHub.demo.value)
+        hub.advance(1_000) // 45 s
+        assertFalse("its pop-up ends the preview", AgentHub.demo.value)
+        assertEquals(SnapshotSource.LIVE, AgentHub.snapshot.value.source)
+        assertEquals(
+            listOf(NudgeRequest("front", AttentionAction.Nudge("a1", "Agent a1", since), sample = false)),
+            nudges,
+        )
+        assertEquals(AttentionLevel.NUDGE, attentionOf("a1").level)
+        assertEquals(emptyList<AttentionAction>(), actions)
+        assertTrue(hub.log.contains(ENDED_BY_A_REMINDER))
+
+        hub.advance(15_000)
+        AgentHub.setDemo(true) // the samples again, from 60 s
+        hub.advance(119_000)
+        assertTrue(AgentHub.demo.value)
+        assertEquals("the samples' own pop-up is labelled", listOf(true), nudges.drop(1).map { it.sample })
+        actions.clear()
+        hub.advance(1_000) // 3 min: its first reminder chime
+        assertFalse("the reminder ends the preview too", AgentHub.demo.value)
+        assertEquals(listOf(reminder("a1")), actions)
+        assertEquals(AttentionLevel.INSIST, attentionOf("a1").level)
+    }
+
+    @Test
+    fun handledOrSnoozedRealAgentsLeaveThePreviewOnUntilTheSnoozeEnds() {
+        val nudges = hub.record(AgentHub.nudges)
+        snapshot(A, Row("handled", WORKING), Row("later", WORKING))
+        snapshot(A, Row("handled", WAITING), Row("later", PERMISSION))
+        AgentHub.acknowledge("handled")
+        assertTrue(AgentHub.snooze("later")) // until 10 min
+        hub.advance(3_000)
+        AgentHub.setDemo(true)
+
+        hub.advance(10 * 60_000L - 4_000)
+        assertTrue("neither has a reminder due", AgentHub.demo.value)
+        assertTrue("only the samples' own pop-ups came", nudges.isNotEmpty() && nudges.all { it.sample })
+        hub.advance(1_000) // the snooze ends with the agent still waiting: it asks again
+        assertFalse(AgentHub.demo.value)
+        assertEquals(AttentionLevel.NOTICE, attentionOf("later").level)
+        assertTrue(attentionOf("handled").acknowledged)
+    }
+
+    @Test
+    fun aRealAgentWaitingInQuietModeLeavesThePreviewOn() {
+        val nudges = hub.record(AgentHub.nudges)
+        AgentHub.setQuiet(true)
+        startWaiting("a1")
+        AgentHub.setDemo(true)
+        hub.advance(10 * 60_000L)
+        assertTrue("quiet mode holds back its pop-up and reminder chimes", AgentHub.demo.value)
+        assertTrue(nudges.none { !it.sample })
+    }
+
+    @Test
+    fun turningSamplesOffShowsTheLiveAgentsAsIfThereHadBeenNoPreview() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+
+        /** Ten seconds of a live session; with [preview], the samples show through it. */
+        fun session(preview: Boolean): List<AttentionItem> {
+            val start = hub.wallNow
+            snapshot(A, Row("old", WAITING), Row("new", WORKING), Row("handled", WORKING), Row("later", WORKING), Row("busy", WORKING), Row("broken", WORKING))
+            val waiting = arrayOf(
+                Row("old", WAITING),
+                Row("new", WAITING, stateSince = start),
+                Row("handled", PERMISSION, stateSince = start),
+                Row("later", WAITING, stateSince = start),
+            )
+            snapshot(A, *waiting, Row("busy", WORKING), Row("broken", WORKING))
+            AgentHub.acknowledge("handled")
+            AgentHub.snooze("later")
+            if (preview) AgentHub.setDemo(true)
+            hub.advance(5_000)
+            actions.clear()
+
+            snapshot(A, *waiting, Row("busy", DONE), Row("broken", FAILED))
+            hub.advance(5_000)
+            if (preview) {
+                assertEquals("real finishes and failures cue nothing behind a preview", emptyList<AttentionAction>(), actions)
+                AgentHub.setDemo(false)
+                assertEquals("nor once it ends", emptyList<AttentionAction>(), actions)
+            } else {
+                assertEquals(
+                    listOf(
+                        AttentionAction.Flash(mapOf("busy" to AttentionCue.FINISHED, "broken" to AttentionCue.FAILED)),
+                        chime("broken", AttentionCue.FAILED),
+                    ),
+                    actions,
+                )
+            }
+            return AgentHub.attention.value
+        }
+
+        val control = session(preview = false)
+        hub.reset()
+        hub.shiftWallClock(-10_000) // the same session again, at the same wall-clock times
+        val previewed = session(preview = true)
+        assertEquals("level, request time, handled and snoozed: as without the preview", control, previewed)
+        assertEquals(listOf(AttentionLevel.QUIET, AttentionLevel.NOTICE), previewed.filter { !it.acknowledged && !it.snoozed }.map { it.level })
+
+        hub.advance(35_000) // and the ladder goes on: 45 s after "new" asked
+        assertEquals(
+            listOf(NudgeRequest(null, AttentionAction.Nudge("new", "Agent new", EPOCH), sample = false)),
+            nudges,
+        )
+    }
+
+    @Test
+    fun samplesInViewDoNotCountAsSeeingARealRequest() {
+        val nudges = hub.record(AgentHub.nudges)
+        workbench("front", sighted = true, focused = true)
+        startWaiting("a1") // asks at 0 s, with the orbit closed
+        val since = attentionOf("a1").since
+        hub.advance(5_000)
+        AgentHub.setDemo(true)
+        AgentHub.orbitWindowOpened()
+        AgentHub.setOrbitInView(true) // from now on the orbit is in view, showing the samples
+
+        hub.advance(39_000)
+        assertTrue(AgentHub.demo.value)
+        assertTrue("the samples on show do count as seen", attentionOf(CHECKOUT).seen)
+        hub.advance(1_000) // 45 s: a1 was never seen, so its pop-up comes
+        assertFalse(AgentHub.demo.value)
+        assertEquals(
+            listOf(NudgeRequest("front", AttentionAction.Nudge("a1", "Agent a1", since), sample = false)),
+            nudges,
+        )
+        assertFalse(attentionOf("a1").seen)
+        hub.advance(3_000)
+        assertTrue("with the real agents on show, the orbit in view sees it", attentionOf("a1").seen)
+    }
+
+    @Test
+    fun trackingLiveDataBehindAPreviewLeavesTheUndoPromptAndSampleClearsAlone() {
+        val commands = hub.record(AgentHub.commands)
+        snapshot(A, Row("a1", DONE, title = "Ship the fix", clearable = true), Row("a2", WORKING))
+        assertTrue(AgentHub.clear("a1")) // a live clear in its undo window when the samples come on
+        AgentHub.setDemo(true)
+        assertNull("the prompt follows what is on show", AgentHub.undoableClear.value)
+        val docs = AgentHub.snapshot.value.agents.single { it.id == DOCS }
+        assertTrue(AgentHub.clear(DOCS))
+        assertEquals(UndoableClear(DOCS, docs.title), AgentHub.undoableClear.value)
+
+        hub.advance(1_000)
+        snapshot(A, Row("a1", DONE, title = "Ship the fix", clearable = true), Row("a2", DONE, clearable = true))
+        assertTrue(AgentHub.demo.value)
+        assertEquals("live data behind the preview leaves the samples' prompt", UndoableClear(DOCS, docs.title), AgentHub.undoableClear.value)
+        assertFalse("and their clear", DOCS in shown())
+        hub.advance(ClearQueue.UNDO_MILLIS)
+        assertEquals("the live clear goes out on time", listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"))), commands)
+        assertNull(AgentHub.undoableClear.value)
+        assertFalse(DOCS in shown())
+
+        // A live clear still open when a real request ends the preview: its prompt is back.
+        AgentHub.setDemo(false)
+        snapshot(A, Row("a2", DONE, clearable = true), Row("a3", WORKING)) // Orca confirms a1's clear
+        assertTrue(AgentHub.clear("a2"))
+        AgentHub.setDemo(true)
+        assertNull(AgentHub.undoableClear.value)
+        snapshot(A, Row("a2", DONE, clearable = true), Row("a3", WAITING))
+        assertFalse(AgentHub.demo.value)
+        assertEquals(UndoableClear("a2", "Agent a2"), AgentHub.undoableClear.value)
+        assertEquals(listOf("a3"), shown())
     }
 
     // --- 4. Link health -------------------------------------------------------------------------
@@ -779,7 +1129,9 @@ class AgentHubTest {
         AgentHub.setOrbitInView(false)
         val finished = Row("pane-done", DONE, title = "Finished $title", worktreeId = worktree, unread = true, clearable = true)
         snapshot(A, Row(paneKey, WORKING, title = title, worktreeId = worktree), finished)
+        AgentHub.setDemo(true) // samples over live data: the request below ends them
         snapshot(A, Row(paneKey, WAITING, title = title, worktreeId = worktree), finished)
+        AgentHub.setDemo(true) // and its pop-up, due behind them, ends them again
         hub.advance(45_000)
         send(A, Bridge.error("Timed out reading $paneKey in $worktree"))
         send(A, Bridge.HEARTBEAT)
@@ -794,6 +1146,8 @@ class AgentHubTest {
         send(A, Bridge.snapshot(*Array(501) { Row("$paneKey-$it", WORKING, title = title, worktreeId = worktree) }))
 
         assertTrue(hub.log.size > 10)
+        assertTrue("a request ended a preview", hub.log.contains(ENDED_BY_A_REQUEST))
+        assertTrue("a pop-up ended a preview", hub.log.contains(ENDED_BY_A_REMINDER))
         hub.log.forEach { line ->
             listOf(title, paneKey, worktree, "pane-done").forEach { secret ->
                 assertFalse("log line names an agent: $line", line.contains(secret))
@@ -882,6 +1236,10 @@ class AgentHubTest {
     private fun chime(agentId: String, cue: AttentionCue) =
         AttentionAction.Chime(cue, agentId, count = 1, volume = 1f, reminder = false)
 
+    /** The softer reminder chime of a single agent still waiting, from its orb. */
+    private fun reminder(agentId: String) =
+        AttentionAction.Chime(AttentionCue.NEEDS_YOU, agentId, count = 1, volume = 0.6f, reminder = true)
+
     private fun workbench(
         id: String,
         connected: Boolean = true,
@@ -904,5 +1262,8 @@ class AgentHubTest {
         /** Sample agents: one asks for permission from second 60 to 80, one fails from 35 to 55. */
         const val AUTH = "demo:auth-refactor"
         const val FLAKY = "demo:flaky-tests"
+        /** What the hub logs when a real request, or a real pop-up that came due, ends a preview. */
+        const val ENDED_BY_A_REQUEST = "I/OrcaAgentHub: Sample agents off: live agents need you (requests x1, reminders x0)"
+        const val ENDED_BY_A_REMINDER = "I/OrcaAgentHub: Sample agents off: live agents need you (requests x0, reminders x1)"
     }
 }

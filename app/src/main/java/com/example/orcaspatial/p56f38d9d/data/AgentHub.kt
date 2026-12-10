@@ -13,6 +13,7 @@ import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
 import com.example.orcaspatial.p56f38d9d.core.ClearQueue
 import com.example.orcaspatial.p56f38d9d.core.DemoAgents
 import com.example.orcaspatial.p56f38d9d.core.LinkHealth
+import com.example.orcaspatial.p56f38d9d.core.PreviewInterruption
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.example.orcaspatial.p56f38d9d.core.UndoableClear
 import com.example.orcaspatial.p56f38d9d.core.WorkbenchRouting
@@ -97,6 +98,10 @@ enum class OpenResult {
  * shared state at a time, so two windows on two servers cannot fight over the orbit. When the
  * owner goes away (window closed, server changed, renderer crashed), the next window that has a
  * snapshot takes over, or the state goes offline instead of showing stale "live" data.
+ *
+ * Live agents and sample agents (preview mode) each have their own attention ladder. The live one
+ * keeps following the owner even while samples show, so a preview never hides a real agent that
+ * needs the user: a request or a reminder from it ends the preview ([PreviewInterruption]).
  */
 object AgentHub {
     private const val TAG = "OrcaAgentHub"
@@ -151,8 +156,13 @@ object AgentHub {
     val orbitOpen: StateFlow<Int> = orbitWindows.asStateFlow()
     private var orbitInView = false
 
-    private val tracker = AttentionTracker()
-    private val policy = AttentionPolicy()
+    /**
+     * The attention ladder of the live agents. It follows the owner's snapshots and the 1 s clock
+     * behind a preview too, where what it asks for can end the preview ([interruptPreview]).
+     */
+    private val liveLadder = Ladder()
+    /** The attention ladder of the sample agents: it runs during a preview and is empty otherwise. */
+    private val sampleLadder = Ladder()
     private var demoJob: Job? = null
 
     /** Last snapshot of every Workbench bridge, keyed by its source id; [owner] feeds the UI. */
@@ -191,15 +201,32 @@ object AgentHub {
     }
 
     private fun startClock() {
-        // The attention ladder runs on wall-clock time: escalation, "seen" and snooze expiry.
+        // The attention ladders run on wall-clock time: escalation, "seen" and snooze expiry.
         scope.launch {
             while (isActive) {
                 delay(1_000)
-                dispatch(policy.tick(env.wallMillis(), quietMode.value, orbitInView && orbitWindows.value > 0))
-                refreshAttention()
+                tickLadders()
                 checkLink()
             }
         }
+    }
+
+    /**
+     * Advances the ladder on show, and behind a preview the live one too: as if it were on show,
+     * except that no live agent counts as seen in an orbit that shows samples. A request or a
+     * reminder it comes to ends the preview ([interruptPreview]); the samples' ladder ends with it.
+     */
+    private fun tickLadders() {
+        val now = env.wallMillis()
+        val quiet = quietMode.value
+        val inView = orbitInView && orbitWindows.value > 0
+        if (demoEnabled.value) {
+            val behind = liveLadder.policy.tick(now, quiet, orbitInView = false)
+            if (!interruptPreview(behind)) dispatch(sampleLadder.policy.tick(now, quiet, inView))
+        } else {
+            dispatch(liveLadder.policy.tick(now, quiet, inView))
+        }
+        refreshAttention()
     }
 
     /** A message from the bridge of one Workbench WebView ([sourceId] is unique per WebView). */
@@ -283,11 +310,8 @@ object AgentHub {
             adopt(next)
         } else {
             // Nothing live any more: say so instead of showing the last server's agents as live.
-            if (!demoEnabled.value) {
-                // (In preview mode the ladder follows the sample agents, which carry on.)
-                tracker.reset()
-                policy.reset()
-            }
+            // The live ladder goes too; a preview on show carries on with its own.
+            liveLadder.reset()
             pendingClears.clear()
             liveSnapshot.value = AgentSnapshot.EMPTY
             linkState.value = LiveLinkState.Offline
@@ -298,8 +322,7 @@ object AgentHub {
     /** A new owner (possibly another server): its first snapshot is a baseline, not news. */
     private fun adopt(sourceId: String) {
         owner = sourceId
-        tracker.reset()
-        policy.reset()
+        liveLadder.reset()
         pendingClears.clear()
         // Live data takes over from a preview (say one started on the connect page before
         // pairing): sample agents must never stand in for the real ones. The user can still turn
@@ -316,7 +339,12 @@ object AgentHub {
     private fun applyLive(snapshot: AgentSnapshot) {
         liveSnapshot.value = snapshot
         linkState.value = LiveLinkState.Live(snapshot.agents.size)
-        if (!demoEnabled.value) publish(snapshot)
+        if (demoEnabled.value) {
+            // Behind a preview the live ladder follows on, out of sight; a request ends the preview.
+            interruptPreview(liveLadder.observe(snapshot, hideCleared(snapshot), env.wallMillis(), quietMode.value))
+        } else {
+            publish(snapshot)
+        }
     }
 
     /** A Workbench (re)loaded Orca Web: until the bridge speaks, the runtime is unknown. */
@@ -326,21 +354,18 @@ object AgentHub {
 
     /**
      * Sample agents on or off, as the user chose. A live source that takes over later ends the
-     * preview ([adopt]); without one, it stays on until the user turns it off.
+     * preview ([adopt]), and so does a live agent that needs the user ([interruptPreview]);
+     * otherwise it stays on until the user turns it off.
      */
     fun setDemo(enabled: Boolean) {
         if (demoEnabled.value == enabled) return
-        if (enabled) {
-            startDemo()
-        } else {
-            stopDemo()
-            publish(liveSnapshot.value)
-        }
+        if (enabled) startDemo() else endPreview()
     }
 
     private fun startDemo() {
         demoEnabled.value = true
-        // A new preview starts with every sample agent (some never change status by themselves).
+        // A new preview starts with every sample agent (some never change status by themselves),
+        // and with an empty ladder of its own: its first sample snapshot is a baseline.
         demoCleared.clear()
         demoJob?.cancel()
         val started = env.monotonicMillis()
@@ -356,12 +381,42 @@ object AgentHub {
         }
     }
 
-    /** Stops the sample feed; the caller publishes what to show instead. */
+    /** Stops the sample feed and forgets its ladder; the caller shows what to show instead. */
     private fun stopDemo() {
         demoEnabled.value = false
+        sampleLadder.reset()
         demoCleared.clear()
         demoJob?.cancel()
         demoJob = null
+    }
+
+    /**
+     * Ends a preview: the live agents show again, with the attention the live ladder kept for them
+     * behind it (level, request time, handled, snoozed). What they did meanwhile is no news now.
+     */
+    private fun endPreview() {
+        stopDemo()
+        show(liveSnapshot.value)
+        refreshAttention()
+    }
+
+    /**
+     * What the live ladder asked for behind a preview. Samples must never hide a real agent that
+     * needs the user: a request or a reminder ([PreviewInterruption]) ends the preview, then goes
+     * out as if there had been no preview. Anything else (finishes and failures) is dropped; the
+     * live agents show it, without a cue, once the preview ends. Returns whether it ended.
+     */
+    private fun interruptPreview(actions: List<AttentionAction>): Boolean {
+        val interruption = PreviewInterruption.of(actions) ?: return false
+        // The reason and counts only.
+        env.log.i(
+            TAG,
+            "Sample agents off: live agents need you " +
+                "(requests x${interruption.requests}, reminders x${interruption.reminders})",
+        )
+        endPreview()
+        dispatch(actions)
+        return true
     }
 
     fun setQuiet(enabled: Boolean) {
@@ -427,12 +482,12 @@ object AgentHub {
 
     /** The user acted on this agent here (selected or opened it): stop asking. */
     fun acknowledge(agentId: String) {
-        if (policy.acknowledge(agentId)) refreshAttention()
+        if (shownLadder().policy.acknowledge(agentId)) refreshAttention()
     }
 
     /** "Remind me later" for a waiting agent. */
     fun snooze(agentId: String): Boolean {
-        val snoozed = policy.snooze(agentId, env.wallMillis())
+        val snoozed = shownLadder().policy.snooze(agentId, env.wallMillis())
         if (snoozed) refreshAttention()
         return snoozed
     }
@@ -525,7 +580,8 @@ object AgentHub {
         val now = clearClock()
         val live = liveSnapshot.value
         val before = pendingClears.size
-        // Live snapshots are not published in preview mode: catch up before sending anything.
+        // Catch up before sending anything: live snapshots behind a preview are tracked but not
+        // shown, and a final clear Orca has not confirmed in time is dropped on the clock alone.
         val cancelled = pendingClears.reconcile(live.agents, now)
         if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
         val due = pendingClears.commitDue(now)
@@ -540,13 +596,14 @@ object AgentHub {
         if (pendingClears.size != before && !demoEnabled.value) {
             publish(live)
         } else {
-            refreshUndo(shownSnapshot.value.source)
+            refreshUndo()
         }
         scheduleClearCheck()
     }
 
-    private fun refreshUndo(source: SnapshotSource) {
-        val latest = (if (source == SnapshotSource.DEMO) demoCleared else pendingClears).latestUndoable()
+    /** The undo prompt offers the latest clear of what is on show: sample agents in preview mode, else live ones. */
+    private fun refreshUndo() {
+        val latest = (if (demoEnabled.value) demoCleared else pendingClears).latestUndoable()
         if (undoState.value != latest) undoState.value = latest
     }
 
@@ -565,27 +622,32 @@ object AgentHub {
         env.log.i(TAG, "Mark read requested")
     }
 
+    /** Shows [snapshot] and runs it through the ladder of its feed: the sample agents' or the live one. */
     private fun publish(snapshot: AgentSnapshot) {
-        unfiltered = snapshot
-        val now = env.wallMillis()
-        val visible = hideCleared(snapshot, now)
-        shownSnapshot.value = visible
-        // News is judged on everything the source sent: an agent hidden for a moment (a clear in
-        // flight) is not "new" when it shows again.
-        dispatch(policy.onSnapshot(visible, tracker.observe(snapshot, now), now, quietMode.value))
+        val visible = show(snapshot)
+        val ladder = if (snapshot.source == SnapshotSource.DEMO) sampleLadder else liveLadder
+        dispatch(ladder.observe(snapshot, visible, env.wallMillis(), quietMode.value))
         refreshAttention()
+    }
+
+    /** Puts [snapshot] on show, without the agents cleared here; returns what shows. */
+    private fun show(snapshot: AgentSnapshot): AgentSnapshot {
+        unfiltered = snapshot
+        val visible = hideCleared(snapshot)
+        shownSnapshot.value = visible
+        return visible
     }
 
     /**
      * Hides agents cleared here until Orca confirms it (or, for samples, their status changes); a
-     * clear whose agent changed is dropped. Keeps the undo prompt in step. Clears run on
-     * [clearClock], not on the wall-clock [now] the rest of [publish] uses.
+     * clear whose agent changed is dropped. Keeps the undo prompt in step with what is on show.
+     * Clears run on [clearClock], not on the wall clock of the attention ladders.
      */
-    private fun hideCleared(snapshot: AgentSnapshot, @Suppress("UNUSED_PARAMETER") now: Long): AgentSnapshot {
+    private fun hideCleared(snapshot: AgentSnapshot): AgentSnapshot {
         val queue = if (snapshot.source == SnapshotSource.DEMO) demoCleared else pendingClears
         val cancelled = queue.reconcile(snapshot.agents, clearClock())
         if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
-        refreshUndo(snapshot.source)
+        refreshUndo()
         val hidden = queue.hidden
         return if (hidden.isEmpty()) snapshot else snapshot.copy(agents = snapshot.agents.filter { it.id !in hidden })
     }
@@ -601,7 +663,8 @@ object AgentHub {
                     "nudge x${action.count} in ${if (preferredWorkbench(connectedOnly = false) == null) "primary" else "workbench in use"}"
             })
             if (action is AttentionAction.Nudge) {
-                // The ladder runs on what is shown; in preview mode that is sample agents.
+                // Only the ladder on show dispatches (the live one ends a preview first), so a
+                // pop-up is about sample agents exactly when they show.
                 val sample = shownSnapshot.value.source == SnapshotSource.DEMO
                 nudgeFlow.tryEmit(NudgeRequest(preferredWorkbench(connectedOnly = false), action, sample))
             } else {
@@ -611,8 +674,30 @@ object AgentHub {
     }
 
     private fun refreshAttention() {
-        val items = policy.items
+        val items = shownLadder().policy.items
         if (items != attentionItems.value) attentionItems.value = items
+    }
+
+    /** The ladder of what is on show: the sample agents' in preview mode, else the live one. */
+    private fun shownLadder(): Ladder = if (demoEnabled.value) sampleLadder else liveLadder
+
+    /** One attention ladder: [AttentionTracker] finds the news in a feed, [AttentionPolicy] escalates it. */
+    private class Ladder {
+        private val tracker = AttentionTracker()
+        val policy = AttentionPolicy()
+
+        /**
+         * Runs one snapshot of the feed through the ladder. News is judged on everything the
+         * source sent ([sent]): an agent hidden for a moment (a clear in flight) is not "new" when
+         * it shows again. The ladder itself follows the agents not hidden ([visible]).
+         */
+        fun observe(sent: AgentSnapshot, visible: AgentSnapshot, now: Long, quiet: Boolean): List<AttentionAction> =
+            policy.onSnapshot(visible, tracker.observe(sent, now), now, quiet)
+
+        fun reset() {
+            tracker.reset()
+            policy.reset()
+        }
     }
 
     /**
@@ -635,8 +720,8 @@ object AgentHub {
         attentionItems.value = emptyList()
         orbitWindows.value = 0
         orbitInView = false
-        tracker.reset()
-        policy.reset()
+        liveLadder.reset()
+        sampleLadder.reset()
         sourceSnapshots.clear()
         owner = null
         linkHealth.retain(emptySet())
