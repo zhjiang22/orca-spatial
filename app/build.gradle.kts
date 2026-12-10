@@ -11,11 +11,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.orcaspatial.p56f38d9d"
+        applicationId = "io.github.zhjiang22.orcaspatial"
         minSdk = 35
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0"
+        versionName = "V1.0.0"
 
         ndk { abiFilters.add("arm64-v8a") }
     }

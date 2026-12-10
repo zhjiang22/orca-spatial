@@ -1,6 +1,6 @@
 {
   "contractVersion": 1,
-  "packageName": "com.example.orcaspatial.p56f38d9d",
+  "packageName": "io.github.zhjiang22.orcaspatial",
   "components": [
     {
       "contractId": "entity:0e083665430e56eb",

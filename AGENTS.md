@@ -21,7 +21,7 @@ Orca 的 PICO 空间版：
 | `platform/LinkActivity.kt` | 无界面的深链跳板：把 `orcaspatial://` 链接交给已打开的工作台 |
 | `core/AttentionPolicy.kt` | 注意力阶梯：何时闪烁、响、弹通知条，何时因看过、已处理、稍后提醒或免打扰而停止 |
 | `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、链路健康 `LinkHealth`、界面该怎么称呼链路状态 `LinkStatus`、提醒和"打开"发给哪个工作台 `WorkbenchRouting`、文件选择器类型 `FilePickerTypes`、星图规划 `OrbitLayout.layout`、星球飞行 `OrbitMotion`、松手判定 `DropRules`、清除与撤销 `ClearQueue`、哪些提醒会结束示例预览 `PreviewInterruption`、视觉、提示规则、注意力阶梯），均有单元测试 |
-| `.pico/accessibility/contract.json` | 无障碍 contract。注意：`.pico/` 被 pico-cli 管理的 `.gitignore` 区块忽略了 |
+| `.pico/accessibility/contract.json` | 无障碍 contract。`.pico/` 被 pico-cli 管理的 `.gitignore` 区块忽略，区块之后的例外规则只把 `.pico/accessibility/` 加回版本控制 |
 | `tools/bridge-tests/`、`tools/orbit_lifecycle_check.sh`、`tools/simulate_agent_hooks.sh` | 桥脚本的 Node 测试、星图生命周期回归、端到端测试用的替身智能体（这一行和上一行的路径相对仓库根目录） |
 
 ## 规则
@@ -52,7 +52,7 @@ export JAVA_HOME=~/.pico/primer-cli/jdk/jdk-21.0.13.1+2/Contents/Home
 
 pico-cli emulator start --avd Pico_Emulator_6_3
 pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device emulator-5554
-pico-cli app launch com.example.orcaspatial.p56f38d9d --device emulator-5554
+pico-cli app launch io.github.zhjiang22.orcaspatial --device emulator-5554
 ```
 
 没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。配对后第一份实时数据到达时示例会自动关闭（之后仍可在星图工具栏再打开）；示例开着时，工作台上的状态文字、浮条和通知条都带"示例"标记。连着实时数据再打开示例时，实时数据在后台照常跟踪：真实智能体一旦需要你（新的请求、再次请求、稍后提醒到期，或已经在等的智能体到了弹通知条、补响的时候），示例就自动关闭，再像没开示例时一样提醒；真实智能体的完成和失败不提示，也不关掉示例。自己关掉示例时，实时智能体接着原来的提醒状态，不补发提示。哪些提醒会关掉示例由 `core/PreviewInterruption` 判断。
@@ -69,6 +69,14 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
 ```
 
 **CI**：`.github/workflows/ci.yml` 在推送到 `main` 和每个 pull request 时运行：用 JDK 17（Temurin）执行 `./gradlew testDebugUnitTest assembleDebug assembleRelease`，再用 Node 22 执行 `node --test tools/bridge-tests/`，失败时上传单元测试报告。工作流只有 `contents: read` 权限，不用任何密钥，也不发布产物；同一分支的新运行会取消旧运行。依赖来自 `settings.gradle.kts` 里声明的公开仓库，Gradle 缓存用 `setup-gradle` 的开源 `basic` 提供方。
+
+## 发布到 VibeLab
+
+- 发布配置是根目录的 `vibelab.yaml`，要提交到仓库。其中的 `app.id` 由 `pico-release-cli-cn add` 首次写入，之后不要改。上传用的图标、海报、详情图和视频放在根目录 `assets/`；`.vibelab/` 是 CLI 的本地状态。这两个目录都被 `.gitignore` 忽略，不进仓库。
+- VibeLab 在云端从 GitHub 上的提交构建并签名。要求：Gradle 8.13、AGP 8.13.x、compileSdk 和 targetSdk 为 35 或 36、Java/Kotlin 目标版本不超过 17；只用公开 Maven 仓库，构建时不调用 Node，Release 不配签名。
+- `vibelab.yaml` 的 `version.name` 必须和 APK 的 `versionName` 完全一致（首发是 `V1.0.0`）。发新版本时，同时改 `versionCode`、`versionName`，以及 `version.name` 和 `version.notes`。
+- 公开仓库的源码路径检查会扫描全部 Git 历史，所以测试数据里不要写像本机用户目录的绝对路径（macOS 或 Linux 的用户主目录），改用 `~/work/...` 这类占位。
+- 发布流程走 PICO 的 release-to-vibelab：`pico-release-cli-cn` 的 `add`、`commit`（返回草稿预览链接，在网页上勾选协议）、`push`，用 `state` 查看审核进度。
 
 ## 端到端测试（不会影响你真实的 Orca）
 
@@ -93,7 +101,7 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
    url=$(python3 -I -c 'import json,sys,urllib.parse; u=json.loads(open(sys.argv[1]).readline())["pairing"]["webClientUrl"]; print("orcaspatial://open?url="+urllib.parse.quote(u, safe=""))' /tmp/orca-pico-e2e/serve.out)
    pico-cli shell --device emulator-5554 "am start -a android.intent.action.VIEW -d '$url'"
    # 工作台会先弹窗确认要打开的地址（只显示 origin），点"打开"：
-   pico-cli interact act --package com.example.orcaspatial.p56f38d9d --device emulator-5554 --text 打开 --action click --format json
+   pico-cli interact act --package io.github.zhjiang22.orcaspatial --device emulator-5554 --text 打开 --action click --format json
    ```
 
    之后 Orca Web 自己还会显示一次连接确认，点其中的连接按钮。
@@ -134,11 +142,11 @@ python3 -I .claude/skills/spatial-sdk-guideline/scripts/check_experimental_api_o
 
 pico-cli accessibility project-audit --project . --format json
 # 运行时审计 1：开启示例数据，并选中 "Update API docs" 星球（semanticId orbit.agent.demo_docs-sweep）
-pico-cli accessibility runtime-audit --project . --device emulator-5554 --package com.example.orcaspatial.p56f38d9d \
+pico-cli accessibility runtime-audit --project . --device emulator-5554 --package io.github.zhjiang22.orcaspatial \
   --scenario sample-agents-selected \
   --components "entity:0e083665430e56eb,attachment:04317a87e56b0c2b,attachment:af927f0c0e133aad,entity:835832b5ff8d638d,attachment:bbd81919453e4d83"
 # 运行时审计 2：没有智能体（实时数据为空，或尚未连接），此时星图显示空状态提示
-pico-cli accessibility runtime-audit --project . --device emulator-5554 --package com.example.orcaspatial.p56f38d9d \
+pico-cli accessibility runtime-audit --project . --device emulator-5554 --package io.github.zhjiang22.orcaspatial \
   --scenario no-agents \
   --components "entity:0e083665430e56eb,attachment:04317a87e56b0c2b,attachment:cc045581b087095f"
 ```
@@ -171,4 +179,4 @@ pico-cli accessibility runtime-audit --project . --device emulator-5554 --packag
 - 在配对过手机的桌面端 Orca 上，端到端验证已读、清除和"可清除"判定（目前只在无窗口的 `orca serve` 上验证过）
 - 专注模式（Full Space）
 - 空间锚点，以及在星球上直接批准授权
-- 正式包名、签名和启动器图标
+- 在 VibeLab 之外分发时的正式签名（VibeLab 版本由平台云端构建和签名）

@@ -63,3 +63,5 @@ google-services.json
 !/.pico/
 /.pico/*
 !/.pico/accessibility/
+.vibelab/
+/assets/

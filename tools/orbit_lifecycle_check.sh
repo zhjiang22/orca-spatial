@@ -14,7 +14,7 @@
 set -euo pipefail
 
 D=${1:-emulator-5554}
-PKG=${2:-com.example.orcaspatial.p56f38d9d}
+PKG=${2:-io.github.zhjiang22.orcaspatial}
 ORBIT=${ORBIT_TOGGLE_TEXT:-智能体星图}
 SAMPLES=${SAMPLES_TEXT:-显示示例智能体}
 DEMO_ORB_TITLE="Update API docs" # sample agent demo:docs-sweep, always present in sample mode
