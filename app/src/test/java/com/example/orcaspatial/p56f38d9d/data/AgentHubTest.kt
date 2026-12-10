@@ -704,6 +704,31 @@ class AgentHubTest {
         assertEquals("C has been silent for 100 s", LiveLinkState.Degraded(LinkHealth.STALE), AgentHub.link.value)
     }
 
+    @Test
+    fun remindersKeepEscalatingWhileTheLinkIsDegraded() {
+        // Decided (design §8): a degraded link cannot tell whether the agent still waits, and a
+        // host asleep or cut off is when a waiting agent most needs a reminder.
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        workbench("front", sighted = true, focused = true)
+        startWaiting("a1")
+        val since = attentionOf("a1").since
+        send(A, Bridge.error("stalled"))
+        assertEquals(LiveLinkState.Degraded("stalled"), AgentHub.link.value)
+
+        hub.advance(45_000)
+        assertEquals(LiveLinkState.Degraded("stalled"), AgentHub.link.value)
+        assertEquals(
+            "the pop-up comes as usual",
+            listOf(NudgeRequest("front", AttentionAction.Nudge("a1", "Agent a1", since), sample = false)),
+            nudges,
+        )
+        hub.advance(135_000) // 3 min after the request
+        assertTrue(AgentHub.link.value is LiveLinkState.Degraded)
+        assertEquals("and so does the reminder chime", reminder("a1"), actions.last())
+        assertEquals(AttentionLevel.INSIST, attentionOf("a1").level)
+    }
+
     // --- 5. Clear and undo ----------------------------------------------------------------------
 
     @Test
