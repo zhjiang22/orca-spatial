@@ -124,6 +124,8 @@ data class Row(
     val clearable: Boolean = false,
     /** Orca's `stateStartedAt`: when the agent entered its status, on the host's clock. */
     val stateSince: Long = AgentHubRule.EPOCH - 60_000L,
+    /** Its worktree's notifications are muted in Orca (a worktree setting: its rows must agree). */
+    val muted: Boolean = false,
 )
 
 /** Messages `orca-bridge.js` posts, in the wire format `BridgeProtocol` parses. */
@@ -160,6 +162,7 @@ object Bridge {
             }
             val worktree = JSONObject().put("displayName", "workspace").put("agents", agents)
             if (worktreeId != null) worktree.put("worktreeId", worktreeId)
+            if (inWorktree.any { it.muted }) worktree.put("muted", true)
             worktrees.put(worktree)
         }
         return message("snapshot").put("worktrees", worktrees).toString()

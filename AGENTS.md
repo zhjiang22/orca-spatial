@@ -55,7 +55,7 @@ pico-cli app install app/build/outputs/apk/debug/app-debug.apk --device emulator
 pico-cli app launch com.example.orcaspatial.p56f38d9d --device emulator-5554
 ```
 
-没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。配对后第一份实时数据到达时示例会自动关闭（之后仍可在星图工具栏再打开）；示例开着时，工作台上的状态文字、浮条和通知条都带"示例"标记。
+没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。配对后第一份实时数据到达时示例会自动关闭（之后仍可在星图工具栏再打开）；示例开着时，工作台上的状态文字、浮条和通知条都带"示例"标记。连着实时数据再打开示例时，实时数据在后台照常跟踪：真实智能体一旦需要你（新的请求、再次请求、稍后提醒到期，或已经在等的智能体到了弹通知条、补响的时候），示例就自动关闭，再像没开示例时一样提醒；真实智能体的完成和失败不提示，也不关掉示例。自己关掉示例时，实时智能体接着原来的提醒状态，不补发提示。哪些提醒会关掉示例由 `core/PreviewInterruption` 判断。
 
 **Release 构建**开启了 R8（压缩、优化、混淆）和资源压缩，产物是未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`。崩溃堆栈用 `app/build/outputs/mapping/release/mapping.txt` 还原。正式签名还没做（见"下一步"）；在模拟器或真机上验证 Release 时，可以先用本机的调试密钥签名，只用于本地测试：
 
@@ -156,6 +156,7 @@ pico-cli accessibility runtime-audit --project . --device emulator-5554 --packag
 - 拖动距离和屏幕距离不是 1:1，取决于相机到目标的距离。先做一次试拖，从日志里的 `raw drag (m)` 算出比例，再定路径。
 - 松手前停顿超过 120 毫秒就不算甩（50 毫秒后开始衰减）。`emulator input drag` 的 `--hold-after-ms` 默认 80 毫秒，速度会打折；要只按距离判定，就把它设到 150 以上。日志 `Let go ...` 里的 `ms after the last move` 就是这段停顿。
 - 示例数据 90 秒一循环："Fix checkout rounding bug" 在第 15–70 秒等你，"Refactor session auth" 在第 60–80 秒需要授权，两个同时等你只有第 60–70 秒。无障碍树的状态可能比画面晚十几秒，用 logcat 里的 `Attention: flash` 判断状态切换更准。
+- 示例开着时，真实智能体的请求或到期的提醒会关掉示例（日志 `Sample agents off: live agents need you`），所以做示例场景的测试和审计前，要确保没有实时智能体在等：先让替身智能体干活或 `quit`，或者不连实时数据。
 - 窗口位置取决于应用启动时相机的位姿：先 `pico-cli camera reset` 再启动。星图的正面视角是原地右转 55°、俯 4.4°，再前进 2.2 m；在此基础上右移 0.9 m、前进 0.9 m、左转 90°，系统会切到"左侧"视角（日志 `Viewed from Left`）。关闭再打开星图后，系统可能把它放到视野外。
 - 截图前先确认星图在视野里（日志里最近一次是 `Agent Orbit in view: true`）。被工作台挡住时，换个视角或用上面的正面视角。
 - 日志标签：`OrcaAgentHub`（注意力动作、写回命令和结果）、`OrcaOrbit`（拿起、松手、视点、窗口尺寸）、`OrcaOrbitScene`（松手时离核心的距离和速度）。
