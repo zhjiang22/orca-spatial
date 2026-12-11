@@ -38,7 +38,7 @@
     <string name="toolbar_orbit">Agent Orbit</string>
     <string name="toolbar_new_window">New window</string>
     <string name="toolbar_reload">Reload</string>
-    <string name="toolbar_servers">Servers</string>
+    <string name="toolbar_servers">Remote hosts</string>
     <string name="toolbar_needs_you">%1$d need you</string>
     <string name="toolbar_link_offline">Not connected</string>
     <string name="toolbar_link_pairing">Waiting for pairing</string>
@@ -117,4 +117,30 @@
     <string name="orbit_hidden">%1$s · %2$d more not shown</string>
     <string name="orbit_unloaded">%1$d workspaces not loaded</string>
     <string name="orbit_child_of">%1$s · works for %2$s</string>
+
+    <!-- Multi-host management -->
+    <string name="hosts_manage_title">Remote hosts</string>
+    <string name="hosts_manage_subtitle">Add another Orca server or switch between connected hosts. Existing hosts stay online.</string>
+    <string name="hosts_back_to_workbench">Back to Workbench</string>
+    <string name="hosts_open_title">Connected hosts</string>
+    <string name="hosts_add_title">Add a remote host</string>
+    <string name="hosts_name_placeholder">Host name (optional)</string>
+    <string name="hosts_add_button">Add &amp; connect</string>
+    <string name="hosts_open_in_window">New window</string>
+    <string name="hosts_switch">Switch</string>
+    <string name="hosts_disconnect">Disconnect</string>
+    <string name="hosts_active_badge">Current</string>
+    <string name="hosts_limit_reached">Up to %1$d hosts can stay connected in one window. Disconnect one or open a new window.</string>
+    <string name="hosts_add_tab">Add remote host</string>
+    <string name="hosts_pop_out">Open current host in new window</string>
+    <string name="hosts_close_tab">Disconnect %1$s</string>
+    <string name="hosts_count_badge">%1$d hosts</string>
+    <string name="workbench_close_host">Disconnect</string>
+    <string name="workbench_manage_hosts">Manage hosts</string>
+    <string name="link_confirm_add_title">Add remote host?</string>
+    <string name="link_confirm_add_body">A link from another app wants to connect to:\n%1$s\nYour current hosts will stay open. Continue only if you trust this address.</string>
+    <string name="page_add_host_title">Add remote host?</string>
+    <string name="page_add_host_body">Add %1$s as a separate remote host?\nYour current hosts will stay open. Continue only if you trust this address.</string>
+    <string name="page_add_host_body_named">Add %1$s (%2$s) as a separate remote host?\nYour current hosts will stay open. Continue only if you trust this address.</string>
+    <string name="page_add_host_confirm">Add host</string>
 </resources>

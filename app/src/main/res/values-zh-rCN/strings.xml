@@ -38,7 +38,7 @@
     <string name="toolbar_orbit">智能体星图</string>
     <string name="toolbar_new_window">新窗口</string>
     <string name="toolbar_reload">刷新</string>
-    <string name="toolbar_servers">服务器</string>
+    <string name="toolbar_servers">远程主机</string>
     <string name="toolbar_needs_you">%1$d 个等你处理</string>
     <string name="toolbar_link_offline">未连接</string>
     <string name="toolbar_link_pairing">等待配对</string>
@@ -117,4 +117,30 @@
     <string name="orbit_hidden">%1$s · 另有 %2$d 个未显示</string>
     <string name="orbit_unloaded">%1$d 个工作区未加载</string>
     <string name="orbit_child_of">%1$s · 隶属于 %2$s</string>
+
+    <!-- 多远程主机管理 -->
+    <string name="hosts_manage_title">远程主机</string>
+    <string name="hosts_manage_subtitle">添加新的远程主机，或在已连接的主机间切换。已有主机将保持在线，不会被覆盖。</string>
+    <string name="hosts_back_to_workbench">返回工作台</string>
+    <string name="hosts_open_title">已连接的主机</string>
+    <string name="hosts_add_title">添加远程主机</string>
+    <string name="hosts_name_placeholder">主机名称（可选）</string>
+    <string name="hosts_add_button">添加并连接</string>
+    <string name="hosts_open_in_window">新窗口</string>
+    <string name="hosts_switch">切换</string>
+    <string name="hosts_disconnect">断开</string>
+    <string name="hosts_active_badge">当前</string>
+    <string name="hosts_limit_reached">单个窗口最多同时连接 %1$d 台主机。请先断开不需要的主机，或在新窗口打开。</string>
+    <string name="hosts_add_tab">添加远程主机</string>
+    <string name="hosts_pop_out">在新窗口打开当前主机</string>
+    <string name="hosts_close_tab">断开 %1$s</string>
+    <string name="hosts_count_badge">%1$d 台主机</string>
+    <string name="workbench_close_host">断开此主机</string>
+    <string name="workbench_manage_hosts">管理主机</string>
+    <string name="link_confirm_add_title">添加远程主机？</string>
+    <string name="link_confirm_add_body">其他应用发来的链接将连接：\n%1$s\n当前已连接的主机不会被覆盖。只有在你信任这个地址时才继续。</string>
+    <string name="page_add_host_title">添加远程主机？</string>
+    <string name="page_add_host_body">将 %1$s 添加为独立远程主机？\n当前已连接的主机不会被覆盖。只有在你信任这个地址时才继续。</string>
+    <string name="page_add_host_body_named">将 %1$s（%2$s）添加为独立远程主机？\n当前已连接的主机不会被覆盖。只有在你信任这个地址时才继续。</string>
+    <string name="page_add_host_confirm">添加主机</string>
 </resources>

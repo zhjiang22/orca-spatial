@@ -26,6 +26,15 @@ sealed interface BridgeMessage {
     data class Failure(val message: String, val code: String = BridgeProtocol.UNKNOWN_ERROR) : BridgeMessage
     /** Outcome of a command the headset sent (clear, mark read); carries no pane keys. */
     data class Command(val method: String, val ok: Boolean, val code: String?) : BridgeMessage
+    /**
+     * The user asked to add another remote host inside Orca Web's UI. Orca Web's own web client
+     * holds only a single server and would overwrite the current one; the bridge hands off the
+     * pairing offer so Orca Spatial can open it alongside the existing host after user approval.
+     */
+    data class AddHost(val target: WorkbenchTarget, val name: String? = null) : BridgeMessage {
+        /** Never prints the pairing link or token; [WorkbenchTarget.toString] omits loadUrl. */
+        override fun toString(): String = "AddHost(origin=${target.origin}, hasName=${name != null})"
+    }
 }
 
 /**
@@ -85,9 +94,20 @@ object BridgeProtocol {
                 ok = obj.optBoolean("ok", false),
                 code = obj.optStringOrNull("code")?.takeIf { CODE.matches(it) },
             )
+            "orca-spatial/add-host" -> parseAddHost(obj)
             else -> null
         }
     }
+
+    /** Parses an add-host handoff from Orca Web; accepts only valid pairing targets. */
+    private fun parseAddHost(obj: JSONObject): BridgeMessage.AddHost? {
+        val rawLink = obj.optStringOrNull("pairingCode") ?: return null
+        val target = (PairingLinks.interpret(rawLink) as? PairingInterpretation.Target)?.target ?: return null
+        val name = obj.optStringOrNull("name")?.take(MAX_HOST_NAME_CHARS)
+        return BridgeMessage.AddHost(target = target, name = name)
+    }
+
+    private const val MAX_HOST_NAME_CHARS = 80
 
     /** A short error code from the bridge, or [UNKNOWN_ERROR] for anything that looks like text. */
     private fun errorCode(value: String?): String = value?.takeIf { CODE.matches(it) } ?: UNKNOWN_ERROR

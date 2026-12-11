@@ -12,14 +12,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -35,9 +44,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.orcaspatial.p56f38d9d.R
@@ -47,10 +61,16 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.BridgeMessage
 import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
 import com.example.orcaspatial.p56f38d9d.core.FilePickerTypes
+import com.example.orcaspatial.p56f38d9d.core.HostTab
+import com.example.orcaspatial.p56f38d9d.core.HostTabState
+import com.example.orcaspatial.p56f38d9d.core.HostTabs
+import com.example.orcaspatial.p56f38d9d.core.OpenHostOutcome
 import com.example.orcaspatial.p56f38d9d.core.PairingInterpretation
 import com.example.orcaspatial.p56f38d9d.core.PairingLinks
+import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.example.orcaspatial.p56f38d9d.core.WorkbenchTarget
 import com.example.orcaspatial.p56f38d9d.data.AgentHub
+import com.example.orcaspatial.p56f38d9d.data.HostStatus
 import com.example.orcaspatial.p56f38d9d.data.LaunchLinks
 import com.example.orcaspatial.p56f38d9d.data.OpenResult
 import com.example.orcaspatial.p56f38d9d.data.ServerStore
@@ -61,13 +81,23 @@ import com.example.orcaspatial.p56f38d9d.web.WorkbenchWebView
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.CircularProgressIndicator
+import com.pico.spatial.ui.design.Divider
+import com.pico.spatial.ui.design.Icon
+import com.pico.spatial.ui.design.IconButton
+import com.pico.spatial.ui.design.NumberBadge
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.icons.PicoIcons
+import com.pico.spatial.ui.design.icons.outlined.ArrowOutsideUp
+import com.pico.spatial.ui.design.icons.outlined.Minus
+import com.pico.spatial.ui.design.icons.outlined.Plus
 import com.pico.spatial.ui.design.windows.AlertDialog
 import com.pico.spatial.ui.design.windows.LocalSnackbarHostState
 import com.pico.spatial.ui.design.windows.SnackbarDuration
 import com.pico.spatial.ui.design.windows.SnackbarHostState
 import com.pico.spatial.ui.design.windows.SnackbarResult
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.tooltip
 import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import com.pico.spatial.ui.platform.SpatialSoundEffect
@@ -91,48 +121,123 @@ object Containers {
 }
 
 /**
- * Content of a Workbench window: the connect page until a server is chosen, then Orca Web.
- * [isPrimary] marks the launcher window; it consumes deep links and owns non-spatial sound cues.
- * [openHomeUrl] is the server of the Workbench that opened this one with "New window", if any.
+ * Content of a Workbench window: keeps one or more remote Orca hosts open simultaneously as live
+ * tabs (preserving every WebView and bridge in the background), plus an on-demand Hosts Manager
+ * overlay to add, switch, pop out or disconnect remote hosts without replacing existing ones.
+ *
+ * [isPrimary] marks the launcher window; it consumes deep links, restores open multi-host sessions,
+ * and owns non-spatial sound cues. [openHomeUrl] is the server of the Workbench that opened this
+ * one with "New window", if any.
  */
 @Composable
 fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
     val context = LocalContext.current
     val store = remember { ServerStore(context) }
     var recent by remember { mutableStateOf(store.recent()) }
-    var target by remember {
-        // The opener's server, else the last one paired: home URLs only, validated like stored ones.
-        mutableStateOf(
-            openHomeUrl?.let(PairingLinks::homeTarget) ?: store.lastUsed()?.let { PairingLinks.homeTarget(it.homeUrl) },
-        )
+    var tabState by remember {
+        mutableStateOf(initialTabState(store, isPrimary, openHomeUrl))
     }
-    // Bumped for every server or link the user picks, so each one loads afresh (even the same link
-    // again). Dropping the pairing link once paired keeps it: the WebView and the page stay.
-    var connection by remember { mutableIntStateOf(0) }
-    val connect: (WorkbenchTarget?) -> Unit = { next ->
-        target = next
-        connection++
-    }
+    var showHostsManager by remember { mutableStateOf(tabState.isEmpty) }
+    var nextTabNumber by remember { mutableIntStateOf(tabState.tabs.size + 1) }
+
     val navigator = LocalSpatialNavigator.current
+    val notices = rememberNotices()
     val openOrbit = { navigator.openWindowContainer(Containers.AGENT_ORBIT, tag = Containers.ORBIT_TAG) }
     val orbitWindows by AgentHub.orbitOpen.collectAsState()
     val waiting by AgentHub.attention.collectAsState()
+    val hostStatuses by AgentHub.hostStatuses.collectAsState()
     val windowId = remember { "wb-" + UUID.randomUUID() }
 
-    // Tell the hub where this window is, so reminders and "open" requests reach the one in use.
+    fun persistOpenHosts(state: HostTabState) {
+        if (!isPrimary) return
+        val pairedHomes = store.recent().mapTo(HashSet()) { it.homeUrl }
+        val openPaired = state.tabs.map { it.homeUrl }.filter { it in pairedHomes }
+        val activePaired = state.active?.homeUrl?.takeIf { it in pairedHomes }
+        store.saveOpenHomes(openPaired, activePaired)
+    }
+
+    fun openHost(target: WorkbenchTarget, customName: String? = null) {
+        val knownName = customName ?: store.nameFor(target.homeUrl)
+        when (val outcome = HostTabs.openOrActivate(tabState, target, knownName) { "host-${nextTabNumber++}" }) {
+            is OpenHostOutcome.Opened -> {
+                tabState = outcome.state
+                showHostsManager = false
+                persistOpenHosts(outcome.state)
+            }
+            OpenHostOutcome.LimitReached -> {
+                notices.show(R.string.hosts_limit_reached, arg = HostTabs.MAX_TABS)
+            }
+        }
+    }
+
+    fun openInExtraWindow(homeUrl: String?) {
+        val data = Bundle()
+        // Plain home URL only, never a pairing link.
+        homeUrl?.takeIf(ServerStore::isSafeHomeUrl)?.let { data.putString(Containers.EXTRA_HOME_URL, it) }
+        navigator.openWindowContainer(Containers.WORKBENCH_EXTRA, "wb-" + UUID.randomUUID(), data)
+    }
+
+    // Tell the hub where this window is and which hosts it keeps alive, so reminders and "open"
+    // requests reach the right window and switch to the right host tab.
     val containerState = LocalSpatialContainerStateManager.current
     val sighted by containerState.isSighted
     val focused by containerState.isFocused
-    val connected = target != null
-    // The server too: "open" requests go only to a window showing the agent's server.
-    val origin = target?.origin
-    LaunchedEffect(windowId, sighted, focused, origin) {
-        AgentHub.updateWorkbench(windowId, WorkbenchPresence(isPrimary, origin != null, sighted, focused, origin))
+    val openOrigins = tabState.openOrigins
+    val activeTab = tabState.active
+    val activeOrigin = if (showHostsManager) null else activeTab?.origin
+    LaunchedEffect(windowId, sighted, focused, activeOrigin, openOrigins) {
+        AgentHub.updateWorkbench(
+            windowId,
+            WorkbenchPresence(
+                primary = isPrimary,
+                connected = openOrigins.isNotEmpty(),
+                sighted = sighted,
+                focused = focused,
+                origin = activeOrigin,
+                openOrigins = openOrigins,
+            ),
+        )
     }
     DisposableEffect(windowId) { onDispose { AgentHub.removeWorkbench(windowId) } }
 
+    // Switch to the requested host tab (and close Hosts Manager) whenever an agent on one of this
+    // window's hosts is opened from the rail, a reminder or the Agent Orbit.
+    LaunchedEffect(windowId) {
+        AgentHub.focus.collect { request ->
+            if (request.windowId == windowId || (request.windowId == null && isPrimary)) {
+                request.hostOrigin?.let { targetOrigin ->
+                    val switched = HostTabs.activateOrigin(tabState, targetOrigin)
+                    if (switched != tabState) {
+                        tabState = switched
+                        persistOpenHosts(switched)
+                    }
+                }
+                showHostsManager = false
+            }
+        }
+    }
+
+    // Refresh saved servers whenever the Hosts Manager opens (another window may have paired one).
+    LaunchedEffect(showHostsManager) {
+        if (showHostsManager) recent = store.recent()
+    }
+
+    // Confirmation dialog when the user submits another host's pairing link inside Orca Web's UI.
+    var proposedFromPage by remember { mutableStateOf<BridgeMessage.AddHost?>(null) }
+    proposedFromPage?.let { candidate ->
+        ConfirmAddHostDialog(
+            origin = candidate.target.origin,
+            name = candidate.name,
+            onConfirm = {
+                openHost(candidate.target, candidate.name)
+                proposedFromPage = null
+            },
+            onCancel = { proposedFromPage = null },
+        )
+    }
+
     if (isPrimary) {
-        // Links from other apps never switch servers silently: the user confirms the origin first.
+        // Links from other apps never connect silently: the user confirms the origin first.
         var proposed by remember { mutableStateOf<WorkbenchTarget?>(null) }
         val pendingLink by LaunchLinks.pending.collectAsState()
         LaunchedEffect(pendingLink) {
@@ -141,10 +246,12 @@ fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
             (PairingLinks.interpret(link) as? PairingInterpretation.Target)?.let { proposed = it.target }
         }
         proposed?.let { candidate ->
+            val addsAlongside = tabState.tabs.isNotEmpty() && candidate.origin !in tabState.openOrigins
             ConfirmLinkDialog(
                 origin = candidate.origin,
+                addsAlongside = addsAlongside,
                 onOpen = {
-                    connect(candidate)
+                    openHost(candidate)
                     proposed = null
                 },
                 onCancel = { proposed = null },
@@ -158,40 +265,105 @@ fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
     }
     AttentionNudges(windowId = windowId, isPrimary = isPrimary, onOpen = openFromHere)
 
-    var reloadRequests by remember { mutableIntStateOf(0) }
-    Box(Modifier.fillMaxSize()) {
-        val current = target
-        if (current == null) {
-            ConnectPage(
-                recent = recent,
-                onConnect = connect,
-                onForget = {
-                    store.forget(it.homeUrl)
+    val showingManager = showHostsManager || tabState.isEmpty
+    Column(Modifier.fillMaxSize()) {
+        if (tabState.tabs.size > 1 && !showingManager) {
+            HostTabBar(
+                tabs = tabState.tabs,
+                activeTabId = activeTab?.id,
+                hostStatuses = hostStatuses,
+                onSelect = { id ->
+                    val next = HostTabs.activate(tabState, id)
+                    tabState = next
+                    persistOpenHosts(next)
+                },
+                onClose = { id ->
+                    val next = HostTabs.close(tabState, id)
+                    tabState = next
+                    if (next.isEmpty) showHostsManager = true
+                    persistOpenHosts(next)
+                },
+                onAddHost = {
                     recent = store.recent()
+                    showHostsManager = true
                 },
-                onPreviewSamples = {
-                    AgentHub.setDemo(true)
-                    openOrbit()
-                },
+                onPopOutActive = { openInExtraWindow(activeTab?.homeUrl) },
             )
-        } else {
-            OrcaWebWorkbench(
-                target = current,
-                connection = connection,
-                windowId = windowId,
-                isPrimary = isPrimary,
-                reloadRequests = reloadRequests,
-                onPaired = { pairedConnection, homeUrl ->
-                    // Only servers the user actually paired with are remembered and reopened.
-                    store.remember(homeUrl)
-                    recent = store.recent()
-                    // Orca Web keeps the pairing now, and the link's device token is a long-lived
-                    // secret: keep only the address, which retry, crash recovery and reload use.
-                    // A hello from an older connection's page must not touch a newer link.
-                    if (pairedConnection == connection) target = target?.withoutPairing()
-                },
-                onChangeServer = { connect(null) },
-            )
+            Divider()
+        }
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            // Keep every open host tab's WebView alive so switching is instant and all hosts feed
+            // AgentHub / Agent Orbit simultaneously. Inactive WebViews stay INVISIBLE (retaining
+            // viewport size for terminals while taking no pointer, focus or a11y events).
+            tabState.tabs.forEach { tab ->
+                key(tab.id) {
+                    val isActiveTab = !showingManager && tab.id == activeTab?.id
+                    OrcaWebWorkbench(
+                        tab = tab,
+                        isActive = isActiveTab,
+                        windowId = windowId,
+                        isPrimary = isPrimary,
+                        onPaired = { pairedConnection, homeUrl ->
+                            // Only servers the user actually paired with are remembered and reopened.
+                            val latestName = tabState.tabs.firstOrNull { it.id == tab.id }?.customName
+                            store.remember(homeUrl, name = latestName)
+                            recent = store.recent()
+                            // Drop the long-lived pairing credential once Orca Web has paired.
+                            val next = HostTabs.onPaired(tabState, tab.id, pairedConnection)
+                            tabState = next
+                            persistOpenHosts(next)
+                        },
+                        onAddHostFromPage = { request ->
+                            proposedFromPage = request
+                        },
+                        onManageHosts = {
+                            recent = store.recent()
+                            showHostsManager = true
+                        },
+                        onCloseHost = {
+                            val next = HostTabs.close(tabState, tab.id)
+                            tabState = next
+                            if (next.isEmpty) showHostsManager = true
+                            persistOpenHosts(next)
+                        },
+                    )
+                }
+            }
+
+            if (showingManager) {
+                ConnectPage(
+                    recent = recent,
+                    openTabs = tabState.tabs,
+                    activeTabId = activeTab?.id,
+                    hostStatuses = hostStatuses,
+                    onConnect = { target, name -> openHost(target, name) },
+                    onSelectTab = { id ->
+                        val next = HostTabs.activate(tabState, id)
+                        tabState = next
+                        showHostsManager = false
+                        persistOpenHosts(next)
+                    },
+                    onCloseTab = { id ->
+                        val next = HostTabs.close(tabState, id)
+                        tabState = next
+                        if (next.isEmpty) showHostsManager = true
+                        persistOpenHosts(next)
+                    },
+                    onOpenInNewWindow = { homeUrl -> openInExtraWindow(homeUrl) },
+                    onBack = if (tabState.tabs.isNotEmpty()) {
+                        { showHostsManager = false }
+                    } else null,
+                    onForget = { server ->
+                        store.forget(server.homeUrl)
+                        recent = store.recent()
+                    },
+                    onPreviewSamples = {
+                        AgentHub.setDemo(true)
+                        openOrbit()
+                    },
+                )
+            }
         }
     }
 
@@ -205,56 +377,190 @@ fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
     NeedsYouRail(items = waiting, now = now, onOpen = openFromHere)
 
     WorkbenchToolbar(
-        connected = connected,
+        connected = tabState.tabs.isNotEmpty(),
+        hostsManagerOpen = showingManager && tabState.tabs.isNotEmpty(),
         orbitOpen = orbitWindows > 0,
         onOrbitOpenChange = { open ->
             if (open) openOrbit() else navigator.closeWindowContainer(Containers.AGENT_ORBIT, Containers.ORBIT_TAG)
         },
-        onNewWindow = {
-            // The new window opens this window's server: its home URL, never the pairing link.
-            val data = Bundle()
-            target?.let { data.putString(Containers.EXTRA_HOME_URL, it.homeUrl) }
-            navigator.openWindowContainer(Containers.WORKBENCH_EXTRA, "wb-" + UUID.randomUUID(), data)
+        onNewWindow = { openInExtraWindow(activeTab?.homeUrl) },
+        onReload = { tabState = HostTabs.reloadActive(tabState) },
+        onToggleHostsManager = {
+            if (!showHostsManager) recent = store.recent()
+            showHostsManager = !showHostsManager
         },
-        onReload = { reloadRequests++ },
-        onServers = { connect(null) },
     )
 }
 
+private fun initialTabState(store: ServerStore, isPrimary: Boolean, openHomeUrl: String?): HostTabState {
+    val savedByUrl = store.recent().associateBy { it.homeUrl }
+    if (!isPrimary) {
+        val target = openHomeUrl?.let(PairingLinks::homeTarget)
+            ?: store.lastUsed()?.let { PairingLinks.homeTarget(it.homeUrl) }
+            ?: return HostTabState()
+        return HostTabs.initial(listOf(target to savedByUrl[target.homeUrl]?.name))
+    }
+    val open = store.openHomes()
+    val restored = open.homeUrls.mapNotNull { url ->
+        PairingLinks.homeTarget(url)?.let { it to savedByUrl[url]?.name }
+    }
+    if (restored.isNotEmpty()) {
+        return HostTabs.initial(restored, activeHomeUrl = open.activeHomeUrl)
+    }
+    val last = store.lastUsed()?.let { server -> PairingLinks.homeTarget(server.homeUrl)?.let { it to server.name } }
+        ?: return HostTabState()
+    return HostTabs.initial(listOf(last))
+}
+
 @Composable
-private fun ConfirmLinkDialog(origin: String, onOpen: () -> Unit, onCancel: () -> Unit) {
+private fun HostTabBar(
+    tabs: List<HostTab>,
+    activeTabId: String?,
+    hostStatuses: Map<String, HostStatus>,
+    onSelect: (String) -> Unit,
+    onClose: (String) -> Unit,
+    onAddHost: () -> Unit,
+    onPopOutActive: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            tabs.forEach { tab ->
+                val selected = tab.id == activeTabId
+                val status = hostStatuses[tab.origin]
+                val dotColor = hostDotColor(status)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) PicoTheme.colorScheme.fillPrimary else PicoTheme.colorScheme.fillTertiary)
+                        .spatialHoverEffect()
+                        .clickable(role = Role.Tab, onClick = { onSelect(tab.id) })
+                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                        text = tab.label,
+                        style = PicoTheme.typography.labelMedium,
+                        color = if (selected) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp),
+                    )
+                    if ((status?.needsYouCount ?: 0) > 0) {
+                        NumberBadge(number = status!!.needsYouCount)
+                    }
+                    val closeLabel = stringResource(R.string.hosts_close_tab, tab.label)
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .spatialHoverEffect()
+                            .clickable(role = Role.Button, onClick = { onClose(tab.id) })
+                            .semantics { contentDescription = closeLabel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = PicoIcons.Outlined.Minus,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.size(4.dp))
+        val addLabel = stringResource(R.string.hosts_add_tab)
+        IconButton(onClick = onAddHost, modifier = Modifier.tooltip(text = addLabel)) {
+            Icon(imageVector = PicoIcons.Outlined.Plus, contentDescription = addLabel, modifier = Modifier.size(20.dp))
+        }
+        val popOutLabel = stringResource(R.string.hosts_pop_out)
+        IconButton(onClick = onPopOutActive, modifier = Modifier.tooltip(text = popOutLabel)) {
+            Icon(imageVector = PicoIcons.Outlined.ArrowOutsideUp, contentDescription = popOutLabel, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun ConfirmLinkDialog(origin: String, addsAlongside: Boolean, onOpen: () -> Unit, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text(stringResource(R.string.link_confirm_title)) },
+        title = {
+            Text(stringResource(if (addsAlongside) R.string.link_confirm_add_title else R.string.link_confirm_title))
+        },
         content = {
             Text(
-                stringResource(R.string.link_confirm_body, origin),
+                stringResource(if (addsAlongside) R.string.link_confirm_add_body else R.string.link_confirm_body, origin),
                 style = PicoTheme.typography.bodyMediumMultiline,
                 textAlign = TextAlign.Center,
             )
         },
         buttons = {
             Button(onClick = onCancel, size = ButtonDefaults.Regular) { Text(stringResource(R.string.link_confirm_cancel)) }
-            Button(onClick = onOpen, size = ButtonDefaults.Regular) { Text(stringResource(R.string.link_confirm_open)) }
+            Button(onClick = onOpen, size = ButtonDefaults.Regular) {
+                Text(stringResource(if (addsAlongside) R.string.page_add_host_confirm else R.string.link_confirm_open))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ConfirmAddHostDialog(origin: String, name: String?, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val body = if (!name.isNullOrBlank()) {
+        stringResource(R.string.page_add_host_body_named, name, origin)
+    } else {
+        stringResource(R.string.page_add_host_body, origin)
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(R.string.page_add_host_title)) },
+        content = {
+            Text(
+                body,
+                style = PicoTheme.typography.bodyMediumMultiline,
+                textAlign = TextAlign.Center,
+            )
+        },
+        buttons = {
+            Button(onClick = onCancel, size = ButtonDefaults.Regular) { Text(stringResource(R.string.link_confirm_cancel)) }
+            Button(onClick = onConfirm, size = ButtonDefaults.Regular) { Text(stringResource(R.string.page_add_host_confirm)) }
         },
     )
 }
 
 @Composable
 private fun OrcaWebWorkbench(
-    target: WorkbenchTarget,
-    connection: Int,
+    tab: HostTab,
+    isActive: Boolean,
     windowId: String,
     isPrimary: Boolean,
-    reloadRequests: Int,
     onPaired: (connection: Int, homeUrl: String) -> Unit,
-    onChangeServer: () -> Unit,
+    onAddHostFromPage: (BridgeMessage.AddHost) -> Unit,
+    onManageHosts: () -> Unit,
+    onCloseHost: () -> Unit,
 ) {
+    val target = tab.target
+    val connection = tab.connection
+    val reloadRequests = tab.reloadCount
     val context = LocalContext.current
     var generation by remember { mutableIntStateOf(0) }
     var page by remember { mutableStateOf<PageState>(PageState.Idle) }
     var everReady by remember { mutableStateOf(false) }
     val onPairedState = rememberUpdatedState(onPaired)
+    val onAddHostFromPageState = rememberUpdatedState(onAddHostFromPage)
     // Read when a WebView loads; effects hold this state rather than the link itself, and once
     // paired it no longer carries the link, so a retry or crash recovery loads the home URL.
     val currentTarget = rememberUpdatedState(target)
@@ -262,11 +568,16 @@ private fun OrcaWebWorkbench(
     val fileChooser = rememberFileChooser()
     val notices = rememberUpdatedState(rememberNotices())
 
+    // Keep AgentHub's display label for this origin in sync if the tab has a custom name.
+    LaunchedEffect(target.origin, tab.label) {
+        AgentHub.updateHostLabel(target.origin, tab.label)
+    }
+
     // A new WebView per connection (a new pairing link for the same server must load too) and per
     // retry or crash recovery; never reuse a dead renderer. Dropping the pairing link once paired
     // keeps the connection, so it neither recreates the WebView nor reloads the page.
     key(connection, generation) {
-        // Each WebView is its own status source; the hub follows one source at a time.
+        // Each WebView is its own status source; AgentHub aggregates all distinct origins.
         val sourceId = remember { "src-" + UUID.randomUUID() }
         val origin = target.origin
         val homeUrl = target.homeUrl
@@ -282,7 +593,7 @@ private fun OrcaWebWorkbench(
                         when {
                             state is PageState.Ready && state.url.startsWith(homeUrl) -> {
                                 everReady = true
-                                AgentHub.onWorkbenchLoaded()
+                                AgentHub.onWorkbenchLoaded(origin)
                             }
                             // A dead or failed page feeds nothing: never keep showing its last state as live.
                             state is PageState.Failed || state == PageState.Crashed -> AgentHub.releaseSource(sourceId)
@@ -294,6 +605,14 @@ private fun OrcaWebWorkbench(
                         // The bridge says hello only once Orca Web has a paired runtime.
                         if (message.length < HELLO_MAX_CHARS && BridgeProtocol.parse(message, 0L) == BridgeMessage.Hello) {
                             onPairedState.value(connection, homeUrl)
+                        } else if (message.contains(ADD_HOST_TYPE_MARKER)) {
+                            val parsed = BridgeProtocol.parse(message, 0L) as? BridgeMessage.AddHost
+                            if (parsed != null && parsed.target.origin != origin) {
+                                // Never log the pairing link, token or host name.
+                                Log.i(WorkbenchWebView.TAG, "Add host requested from page")
+                                onAddHostFromPageState.value(parsed)
+                            }
+                            return
                         }
                         AgentHub.onBridgeMessage(sourceId, message)
                     }
@@ -308,8 +627,8 @@ private fun OrcaWebWorkbench(
             )
         }
         DisposableEffect(controller) {
-            // Before the page loads: "open" requests reach the window showing the owner's server.
-            AgentHub.registerSource(sourceId, origin)
+            // Before the page loads: "open" requests reach this window and host statuses track this origin.
+            AgentHub.registerSource(sourceId, origin, tab.label)
             everReady = false
             controller.load(currentTarget.value.loadUrl)
             onDispose {
@@ -329,7 +648,9 @@ private fun OrcaWebWorkbench(
         }
         LaunchedEffect(controller) {
             AgentHub.focus.collect { request ->
-                if (request.windowId == windowId || (request.windowId == null && isPrimary)) {
+                val forWindow = request.windowId == windowId || (request.windowId == null && isPrimary)
+                val forHost = request.hostOrigin == null || request.hostOrigin == origin
+                if (forWindow && forHost) {
                     val worktree = JSONObject.quote(request.worktreeId)
                     controller.evaluate("!!(window.__orcaSpatial && window.__orcaSpatial.focusWorktree($worktree))") { result ->
                         // The outcome only: worktree ids stay out of the log.
@@ -341,7 +662,7 @@ private fun OrcaWebWorkbench(
             }
         }
         LaunchedEffect(controller) {
-            // Clear / mark read go to the page whose Orca the headset follows; only pane keys cross.
+            // Clear / mark read go to the page owning that agent's host; only pane keys cross.
             AgentHub.commands.collect { command ->
                 if (command.sourceId != sourceId) return@collect
                 val keys = JSONArray(command.paneKeys).toString()
@@ -354,29 +675,45 @@ private fun OrcaWebWorkbench(
             }
         }
         val broken = page is PageState.Failed || page == PageState.Crashed
+        val showWebView = isActive && !broken
         AndroidView(
             factory = { controller.webView },
-            // Hide WebView's own error page under the status overlay.
-            update = { view -> view.visibility = if (broken) View.INVISIBLE else View.VISIBLE },
+            // Keep background tabs laid out (INVISIBLE, not GONE) so terminals never reflow to 0x0,
+            // while blocking focus, pointer events and accessibility until the tab is active.
+            update = { view ->
+                view.visibility = if (showWebView) View.VISIBLE else View.INVISIBLE
+                view.isFocusable = showWebView
+                view.isFocusableInTouchMode = showWebView
+                view.importantForAccessibility = if (showWebView) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
+                if (!showWebView && view.hasFocus()) view.clearFocus()
+            },
             modifier = Modifier.fillMaxSize(),
         )
     }
 
-    when (val state = page) {
-        is PageState.Failed -> StatusOverlay(
-            title = stringResource(R.string.workbench_failed_title),
-            body = stringResource(R.string.workbench_failed_body, target.origin),
-            onRetry = { generation++ },
-            onChangeServer = onChangeServer,
-        )
-        PageState.Crashed -> StatusOverlay(
-            title = stringResource(R.string.workbench_crashed_title),
-            body = stringResource(R.string.workbench_crashed_body),
-            onRetry = { generation++ },
-            onChangeServer = onChangeServer,
-        )
-        is PageState.Loading -> if (!everReady) LoadingOverlay()
-        else -> Unit
+    if (isActive) {
+        when (page) {
+            is PageState.Failed -> StatusOverlay(
+                title = stringResource(R.string.workbench_failed_title),
+                body = stringResource(R.string.workbench_failed_body, target.origin),
+                onRetry = { generation++ },
+                onManageHosts = onManageHosts,
+                onCloseHost = onCloseHost,
+            )
+            PageState.Crashed -> StatusOverlay(
+                title = stringResource(R.string.workbench_crashed_title),
+                body = stringResource(R.string.workbench_crashed_body),
+                onRetry = { generation++ },
+                onManageHosts = onManageHosts,
+                onCloseHost = onCloseHost,
+            )
+            is PageState.Loading -> if (!everReady) LoadingOverlay()
+            else -> Unit
+        }
     }
 }
 
@@ -386,9 +723,10 @@ private class Notices(
     private val scope: CoroutineScope,
     private val resources: Resources,
 ) {
-    fun show(@StringRes message: Int, @StringRes description: Int? = null) {
+    fun show(@StringRes message: Int, @StringRes description: Int? = null, arg: Any? = null) {
         scope.launch {
-            snackbar.show(message = resources.getString(message), description = description?.let(resources::getString).orEmpty())
+            val text = if (arg != null) resources.getString(message, arg) else resources.getString(message)
+            snackbar.show(message = text, description = description?.let(resources::getString).orEmpty())
         }
     }
 }
@@ -403,6 +741,7 @@ private fun rememberNotices(): Notices {
 
 /** Larger messages are snapshots, never the bridge's hello; skip parsing them twice. */
 private const val HELLO_MAX_CHARS = 256
+private const val ADD_HOST_TYPE_MARKER = "\"orca-spatial/add-host\""
 
 @Composable
 private fun LoadingOverlay() {
@@ -417,7 +756,13 @@ private fun LoadingOverlay() {
 }
 
 @Composable
-private fun StatusOverlay(title: String, body: String, onRetry: () -> Unit, onChangeServer: () -> Unit) {
+private fun StatusOverlay(
+    title: String,
+    body: String,
+    onRetry: () -> Unit,
+    onManageHosts: () -> Unit,
+    onCloseHost: () -> Unit,
+) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 560.dp).padding(32.dp),
@@ -433,8 +778,11 @@ private fun StatusOverlay(title: String, body: String, onRetry: () -> Unit, onCh
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = onRetry, size = ButtonDefaults.Regular) { Text(stringResource(R.string.workbench_retry)) }
-                Button(onClick = onChangeServer, size = ButtonDefaults.Regular) {
-                    Text(stringResource(R.string.workbench_change_server))
+                Button(onClick = onManageHosts, size = ButtonDefaults.Regular) {
+                    Text(stringResource(R.string.workbench_manage_hosts))
+                }
+                Button(onClick = onCloseHost, size = ButtonDefaults.Regular) {
+                    Text(stringResource(R.string.workbench_close_host))
                 }
             }
         }
@@ -483,13 +831,23 @@ private fun AttentionNudges(windowId: String, isPrimary: Boolean, onOpen: (Atten
             } else {
                 resources.getString(R.string.nudge_message, nudge.title)
             }
+            val waitedDesc = resources.getString(
+                R.string.nudge_description,
+                waitedText(resources, nudge.since, System.currentTimeMillis()),
+            )
+            val snap = AgentHub.snapshot.value
+            val hostLabel = if (!request.sample && snap.source == SnapshotSource.LIVE && snap.hostCount > 1) {
+                AgentHub.attention.value.firstOrNull { it.agentId == nudge.agentId }?.hostLabel
+            } else null
+            val description = if (!hostLabel.isNullOrBlank()) {
+                resources.getString(R.string.orbit_status_workspace, hostLabel, waitedDesc)
+            } else {
+                waitedDesc
+            }
             launch {
                 val result = snackbar.show(
                     message = if (request.sample) resources.getString(R.string.sample_label, message) else message,
-                    description = resources.getString(
-                        R.string.nudge_description,
-                        waitedText(resources, nudge.since, System.currentTimeMillis()),
-                    ),
+                    description = description,
                     action = resources.getString(R.string.nudge_action),
                     duration = SnackbarDuration.custom(NUDGE_SHOW_MILLIS),
                 )

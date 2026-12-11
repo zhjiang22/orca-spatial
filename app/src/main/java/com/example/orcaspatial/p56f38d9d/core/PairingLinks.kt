@@ -98,8 +98,8 @@ object PairingLinks {
     private fun fromEndpoint(endpoint: String, pairingUrl: String?): PairingInterpretation {
         val uri = runCatching { URI(endpoint) }.getOrNull() ?: return reject(PairingInterpretation.Reason.MALFORMED)
         val scheme = when (uri.scheme?.lowercase()) {
-            "ws" -> "http"
-            "wss" -> "https"
+            "ws", "http" -> "http"
+            "wss", "https" -> "https"
             else -> return reject(PairingInterpretation.Reason.MALFORMED)
         }
         val host = uri.host ?: return reject(PairingInterpretation.Reason.MALFORMED)
