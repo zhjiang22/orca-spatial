@@ -126,6 +126,8 @@ data class Row(
     val stateSince: Long = AgentHubRule.EPOCH - 60_000L,
     /** Its worktree's notifications are muted in Orca (a worktree setting: its rows must agree). */
     val muted: Boolean = false,
+    /** Optional coordinator pane key on this host. */
+    val childOf: String? = null,
 )
 
 /** Messages `orca-bridge.js` posts, in the wire format `BridgeProtocol` parses. */
@@ -156,7 +158,8 @@ object Bridge {
                                 .put("status", row.status.wire)
                                 .put("title", row.title)
                                 .put("unread", row.unread)
-                                .put("clearable", row.clearable),
+                                .put("clearable", row.clearable)
+                                .apply { if (row.childOf != null) put("childOf", row.childOf) },
                         ),
                 )
             }

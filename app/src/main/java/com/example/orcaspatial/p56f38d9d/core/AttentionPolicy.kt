@@ -60,6 +60,10 @@ data class AttentionItem(
     val snoozedUntil: Long,
     /** Its worktree's notifications are muted in Orca: visuals only, no sound, no pop-up. */
     val muted: Boolean = false,
+    /** Origin of the Orca server this agent runs on, when live. */
+    val hostOrigin: String? = null,
+    /** Display label of the host, shown in spatial UI when multiple hosts are connected. */
+    val hostLabel: String? = null,
 ) {
     val snoozed: Boolean get() = snoozedUntil > 0L
 
@@ -170,6 +174,8 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                         acknowledged = false,
                         snoozedUntil = 0L,
                         muted = agent.muted,
+                        hostOrigin = agent.hostOrigin,
+                        hostLabel = agent.hostLabel,
                     ),
                     askedAt = now,
                 )
@@ -181,6 +187,8 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                     worktreeId = agent.worktreeId,
                     since = sinceOf(agent, now, fallback = entry.item.since),
                     muted = agent.muted,
+                    hostOrigin = agent.hostOrigin,
+                    hostLabel = agent.hostLabel,
                 )
             }
         }

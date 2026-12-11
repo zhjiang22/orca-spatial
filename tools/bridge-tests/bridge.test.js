@@ -716,3 +716,106 @@ test('H2: an event that came while the read before the poll was in flight still 
   assert.equal(lastSnapshot(page).publishedAt, T0 + 73_500);
   assert.equal(page.subscriptions.length, 2, 'the subscriptions are not suspected');
 });
+
+function encodeOffer(offer) {
+  return Buffer.from(JSON.stringify(offer), 'utf8').toString('base64url');
+}
+
+/** Mirrors Orca Web's recursive Proxy wrapper (`Wo`) around `window.api`. */
+function orcaWebApiProxy(target) {
+  return new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (prop in obj) {
+        const val = Reflect.get(obj, prop, receiver);
+        return val && typeof val === 'object' && !Array.isArray(val) ? orcaWebApiProxy(val) : val;
+      }
+      return undefined;
+    },
+  });
+}
+
+test('M1: adding a different remote host inside Orca Web hands off to Orca Spatial without overwriting', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const origCalls = [];
+  const rawEnvs = {
+    verifyAndAddFromPairingCode: async (args) => {
+      origCalls.push({ fn: 'verify', args });
+      return { ok: true, environment: { id: 'env-1' } };
+    },
+    addFromPairingCode: async (args) => {
+      origCalls.push({ fn: 'add', args });
+      return { environment: { id: 'env-1' } };
+    },
+  };
+  const page = createPage(host.handlers, {
+    unpaired: true,
+    location: { origin: 'http://192.168.1.20:6768' },
+  });
+  // Install Orca Web's exact recursive Proxy pattern around window.api.
+  page.window.api = orcaWebApiProxy({ runtime: page.runtime, runtimeEnvironments: rawEnvs });
+  await page.advance(BOOT_MS);
+
+  // Different host via orca://pair?code=... (verifyAndAddFromPairingCode)
+  const host2Code = encodeOffer({ v: 2, endpoint: 'ws://192.168.1.35:6768', deviceToken: 'tok-2', publicKeyB64: 'pk', scope: 'runtime' });
+  const verifyRes = await page.window.api.runtimeEnvironments.verifyAndAddFromPairingCode({
+    name: '  Linux Dev  ',
+    pairingCode: `orca://pair?code=${host2Code}`,
+    allowLoopback: false,
+  });
+  assert.equal(verifyRes.ok, false);
+  assert.equal(verifyRes.kind, 'environment-save-failed');
+  assert.equal(origCalls.length, 0, 'Orca Web single-host overwrite was NOT called');
+  assert.deepEqual(page.messages('add-host'), [
+    { type: 'orca-spatial/add-host', v: 1, pairingCode: `orca://pair?code=${host2Code}`, name: 'Linux Dev' },
+  ]);
+
+  // Different host on same IP but different port via bare base64url code (addFromPairingCode)
+  const host3Code = encodeOffer({ v: 2, endpoint: 'ws://192.168.1.20:6791', deviceToken: 'tok-3', publicKeyB64: 'pk', scope: 'runtime' });
+  await assert.rejects(
+    () => page.window.api.runtimeEnvironments.addFromPairingCode({ name: 'Port 6791', pairingCode: host3Code }),
+  );
+  assert.equal(origCalls.length, 0, 'addFromPairingCode did not overwrite either');
+  assert.equal(page.messages('add-host').length, 2);
+  assert.equal(page.messages('add-host')[1].pairingCode, host3Code);
+  assert.equal(page.messages('add-host')[1].name, 'Port 6791');
+
+  // Different host via browser link (#pairing=...)
+  const browserLink = `http://192.168.1.35:6768/web-index.html#pairing=${encodeURIComponent(`orca://pair?code=${host2Code}`)}`;
+  const browserRes = await page.window.api.runtimeEnvironments.verifyAndAddFromPairingCode({
+    name: '',
+    pairingCode: browserLink,
+  });
+  assert.equal(browserRes.ok, false);
+  assert.equal(origCalls.length, 0);
+  assert.equal(page.messages('add-host').length, 3);
+  assert.equal(page.messages('add-host')[2].name, null);
+});
+
+test('M2: same-origin re-pairing, mobile offers, relay-only offers and invalid codes pass through to Orca Web', async () => {
+  const host = orcaHost([worktree(1, [agent(1, 'working')])]);
+  const origCalls = [];
+  const rawEnvs = {
+    verifyAndAddFromPairingCode: async (args) => {
+      origCalls.push(args.pairingCode);
+      return { ok: true, environment: { id: 'same' } };
+    },
+  };
+  const page = createPage(host.handlers, {
+    unpaired: true,
+    location: { origin: 'http://192.168.1.20:6768' },
+  });
+  page.window.api = orcaWebApiProxy({ runtime: page.runtime, runtimeEnvironments: rawEnvs });
+  await page.advance(BOOT_MS);
+
+  const sameHost = `orca://pair?code=${encodeOffer({ v: 2, endpoint: 'ws://192.168.1.20:6768', deviceToken: 'tok', publicKeyB64: 'pk', scope: 'runtime' })}`;
+  const mobile = `orca://pair?code=${encodeOffer({ v: 2, endpoint: 'ws://192.168.1.35:6768', deviceToken: 'tok', publicKeyB64: 'pk', scope: 'mobile' })}`;
+  const relayOnly = `orca://pair?code=${encodeOffer({ v: 2, relay: { url: 'wss://relay.test' }, deviceToken: 'tok', scope: 'runtime' })}`;
+  const invalid = 'not-a-pairing-link';
+
+  for (const input of [sameHost, mobile, relayOnly, invalid]) {
+    const res = await page.window.api.runtimeEnvironments.verifyAndAddFromPairingCode({ name: 'Test', pairingCode: input });
+    assert.equal(res.ok, true);
+  }
+  assert.deepEqual(origCalls, [sameHost, mobile, relayOnly, invalid]);
+  assert.deepEqual(page.messages('add-host'), [], 'none of these are handed off as separate hosts');
+});

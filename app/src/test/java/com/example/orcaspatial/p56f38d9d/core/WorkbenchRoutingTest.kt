@@ -83,4 +83,37 @@ class WorkbenchRoutingTest {
         assertEquals("unknown", WorkbenchRouting.forSource(null, null, listOf(unknownOrigin)))
         assertNull(WorkbenchRouting.forSource(serverA, null, listOf(unknownOrigin)))
     }
+
+    @Test
+    fun openFallsBackToWindowKeepingServerInBackgroundTab() {
+        val multiTabWindow = WorkbenchWindowInfo(
+            id = "wb-tabs",
+            primary = true,
+            connected = true,
+            origin = serverA,
+            sighted = true,
+            focused = true,
+            focusRank = 3,
+            openOrigins = setOf(serverA, serverB),
+        )
+        assertEquals("wb-tabs", WorkbenchRouting.forSource(serverB, "wb-tabs", listOf(multiTabWindow)))
+        assertEquals("wb-tabs", WorkbenchRouting.forSource(serverB, null, listOf(multiTabWindow)))
+    }
+
+    @Test
+    fun openPrefersWindowActivelyShowingServerOverBackgroundTab() {
+        val multiTab = WorkbenchWindowInfo(
+            id = "wb-tabs",
+            primary = true,
+            connected = true,
+            origin = serverA,
+            sighted = true,
+            focused = true,
+            focusRank = 5,
+            openOrigins = setOf(serverA, serverB),
+        )
+        val dedicatedB = window("wb-b", origin = serverB, sighted = false, focused = false, focusRank = 1)
+        assertEquals("wb-b", WorkbenchRouting.forSource(serverB, "wb-tabs", listOf(multiTab, dedicatedB)))
+        assertEquals("wb-b", WorkbenchRouting.forSource(serverB, null, listOf(multiTab, dedicatedB)))
+    }
 }

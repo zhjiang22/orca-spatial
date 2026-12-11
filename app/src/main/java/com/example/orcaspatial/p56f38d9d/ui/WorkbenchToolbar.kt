@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.example.orcaspatial.p56f38d9d.R
 import com.example.orcaspatial.p56f38d9d.core.AgentSnapshot
 import com.example.orcaspatial.p56f38d9d.core.LinkStatus
+import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.example.orcaspatial.p56f38d9d.data.AgentHub
 import com.example.orcaspatial.p56f38d9d.data.LiveLinkState
 import com.pico.spatial.ui.design.Icon
@@ -37,24 +38,25 @@ import com.pico.spatial.ui.foundation.tooltip
 /**
  * Window ornament under every Workbench: the spatial counterpart of the desktop title bar.
  * The Agent Orbit toggle shows or hides the Workbench's companion volume and carries a live
- * "needs you" count so attention is visible at a glance. While sample agents are on show, the
- * status text says so: their count is never presented as live news. While the link cannot vouch
- * for the live status on show, the text says the status is unavailable and keeps the last count.
+ * "needs you" count across all connected hosts. The Hosts toggle opens the multi-host manager
+ * overlay without closing any running host.
  */
 @Composable
 fun WorkbenchToolbar(
     connected: Boolean,
+    hostsManagerOpen: Boolean,
     orbitOpen: Boolean,
     onOrbitOpenChange: (Boolean) -> Unit,
     onNewWindow: () -> Unit,
     onReload: () -> Unit,
-    onServers: () -> Unit,
+    onToggleHostsManager: () -> Unit,
 ) {
     val snapshot by AgentHub.snapshot.collectAsState()
     val link by AgentHub.link.collectAsState()
     val quiet by AgentHub.quiet.collectAsState()
     val status = linkStatus(snapshot, link)
     val needsYou = status.needsYou
+    val liveHostCount = if (snapshot.source == SnapshotSource.LIVE) snapshot.hostCount else 0
 
     Toolbar {
         Box(contentAlignment = Alignment.TopEnd) {
@@ -81,13 +83,28 @@ fun WorkbenchToolbar(
         }
         if (connected) {
             ToolbarAction(PicoIcons.Outlined.Plus, stringResource(R.string.toolbar_new_window), onNewWindow)
-            ToolbarAction(PicoIcons.Outlined.ArrowEllipse, stringResource(R.string.toolbar_reload), onReload)
-            ToolbarAction(PicoIcons.Outlined.Computer, stringResource(R.string.toolbar_servers), onServers)
+            if (!hostsManagerOpen) {
+                ToolbarAction(PicoIcons.Outlined.ArrowEllipse, stringResource(R.string.toolbar_reload), onReload)
+            }
+            val hostsLabel = stringResource(R.string.toolbar_servers)
+            ToggleIconButton(
+                checked = hostsManagerOpen,
+                onCheckedChange = { onToggleHostsManager() },
+                size = ToggleIconButtonDefaults.Regular,
+                modifier = Modifier.tooltip(text = hostsLabel),
+            ) {
+                Icon(imageVector = PicoIcons.Outlined.Computer, contentDescription = hostsLabel, modifier = Modifier.size(24.dp))
+            }
         }
         Spacer(Modifier.width(8.dp))
-        val text = statusText(status)
+        val baseText = statusText(status)
+        val withHosts = if (liveHostCount > 1) {
+            stringResource(R.string.orbit_status_workspace, baseText, stringResource(R.string.hosts_count_badge, liveHostCount))
+        } else {
+            baseText
+        }
         Text(
-            text = if (quiet) stringResource(R.string.orbit_status_workspace, text, stringResource(R.string.toolbar_quiet)) else text,
+            text = if (quiet) stringResource(R.string.orbit_status_workspace, withHosts, stringResource(R.string.toolbar_quiet)) else withHosts,
             style = PicoTheme.typography.labelMedium,
             // The red badge carries the urgency; the text stays readable on light materials.
             color = if (needsYou > 0) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelSecondary,

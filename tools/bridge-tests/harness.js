@@ -57,7 +57,8 @@ function createPage(handlers, options = {}) {
       return Promise.resolve({ unsubscribe() { subscription.unsubscribed++; } });
     },
   };
-  const win = options.unpaired ? {} : { api: { runtime: page.runtime } };
+  const win = options.unpaired ? {} : { api: options.api || { runtime: page.runtime } };
+  if (options.location) win.location = options.location;
   win.top = options.subframe ? {} : win;
   win.OrcaSpatialHost = {
     postMessage(text) {

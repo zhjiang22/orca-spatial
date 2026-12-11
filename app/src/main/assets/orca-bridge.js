@@ -14,6 +14,9 @@
  *   heartbeat  A read found nothing new: the last snapshot is still current.
  *   error      A read failed or stalled: an error code, never the page's error text.
  *   command    How a clear / mark read from the headset went: never the pane keys.
+ *   add-host   The user submitted another host's pairing link inside Orca Web's UI; Orca Web
+ *              only stores one active server and would overwrite the current one, so the bridge
+ *              hands it off for Orca Spatial to open alongside existing hosts after confirmation.
  * Every successful read ends in a snapshot or a heartbeat, so the headset can tell current status
  * from a bridge that stopped reading.
  *
@@ -44,6 +47,9 @@
   var MIN_LIMIT = 200;
   var MAX_LIMIT = 2000;
   var MAX_COMMAND_KEYS = 50;
+  var MAX_PAIRING_INPUT = 128 * 1024 + 1024;
+  var MAX_HOST_NAME = 80;
+  var BASE64URL_PATTERN = /^[A-Za-z0-9_-]{16,}={0,2}$/;
   // What an error code may look like; anything else is replaced by a generic code.
   var CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -441,7 +447,166 @@
     }, function () { /* older host, or out of reach: polling still covers status */ });
   }
 
+  function normalizeOrigin(urlStr) {
+    if (typeof urlStr !== 'string' || !urlStr) return null;
+    try {
+      var u = new URL(urlStr);
+      var proto = u.protocol.toLowerCase();
+      if (proto === 'ws:') proto = 'http:';
+      else if (proto === 'wss:') proto = 'https:';
+      if (proto !== 'http:' && proto !== 'https:') return null;
+      var host = u.hostname.toLowerCase();
+      if (!host) return null;
+      var port = u.port;
+      if ((proto === 'http:' && port === '80') || (proto === 'https:' && port === '443')) port = '';
+      return proto + '//' + host + (port ? ':' + port : '');
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function decodeOfferJson(code) {
+    if (typeof code !== 'string') return null;
+    var trimmed = code.trim();
+    if (!BASE64URL_PATTERN.test(trimmed)) return null;
+    try {
+      var b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+      var pad = (4 - (b64.length % 4)) % 4;
+      for (var i = 0; i < pad; i++) b64 += '=';
+      var bin = atob(b64);
+      var text = bin;
+      if (typeof TextDecoder === 'function') {
+        var bytes = new Uint8Array(bin.length);
+        for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+        text = new TextDecoder().decode(bytes);
+      }
+      var obj = JSON.parse(text);
+      return obj && typeof obj === 'object' ? obj : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function extractPairingCodeFromUrl(urlStr) {
+    try {
+      var u = new URL(urlStr);
+      var keys = ['pairing', 'pair', 'code', 'token'];
+      for (var i = 0; i < keys.length; i++) {
+        var q = u.searchParams.get(keys[i]);
+        if (q && q.trim()) return q.trim();
+      }
+      var hash = (u.hash || '').replace(/^#/, '').trim();
+      if (!hash) return null;
+      if (/^orca:\/\//i.test(hash)) return hash;
+      var hp = new URLSearchParams(hash);
+      for (var j = 0; j < keys.length; j++) {
+        var hv = hp.get(keys[j]);
+        if (hv && hv.trim()) return hv.trim();
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Returns the normalized http(s) origin of a remote pairing offer, or null when the input is
+   * malformed, mobile-scoped, or relay-only (so Orca Web handles/rejects it normally).
+   */
+  function offerOriginFromInput(raw, depth) {
+    if (typeof raw !== 'string') return null;
+    if ((depth || 0) > 2) return null;
+    var trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MAX_PAIRING_INPUT) return null;
+    var lower = trimmed.toLowerCase();
+    var code = null;
+    if (lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0) {
+      var nested = extractPairingCodeFromUrl(trimmed);
+      return nested ? offerOriginFromInput(nested, (depth || 0) + 1) : null;
+    }
+    if (lower.indexOf('orca://') === 0) {
+      try {
+        var u = new URL(trimmed);
+        if (u.protocol.toLowerCase() !== 'orca:' || u.hostname.toLowerCase() !== 'pair') return null;
+        if (u.pathname && u.pathname !== '/') return null;
+        code = u.searchParams.get('code') || (u.hash ? u.hash.slice(1) : null);
+      } catch (e) {
+        return null;
+      }
+    } else {
+      code = trimmed;
+    }
+    var offer = decodeOfferJson(code);
+    if (!offer || offer.scope === 'mobile') return null;
+    if (typeof offer.endpoint !== 'string' || !offer.endpoint.trim()) return null;
+    return normalizeOrigin(offer.endpoint.trim());
+  }
+
+  function handoffMessage() {
+    var lang = '';
+    try {
+      lang = ((document.documentElement && document.documentElement.lang) || (navigator && navigator.language) || '').toLowerCase();
+    } catch (e) { /* ignore */ }
+    if (lang.indexOf('zh') === 0) {
+      return '已转交 Orca Spatial 作为独立远程主机添加，当前主机不会被覆盖。请在弹窗中确认。';
+    }
+    return 'Handed off to Orca Spatial to add as a separate remote host without replacing this one. Confirm in the dialog.';
+  }
+
+  function tryHandoffDifferentHost(args) {
+    if (!args || typeof args !== 'object' || typeof args.pairingCode !== 'string') return false;
+    var loc = window.location;
+    var currentOrigin = loc && typeof loc.origin === 'string' ? normalizeOrigin(loc.origin) : null;
+    if (!currentOrigin) return false;
+    var offerOrigin = offerOriginFromInput(args.pairingCode, 0);
+    if (!offerOrigin || offerOrigin === currentOrigin) return false;
+    var name = typeof args.name === 'string' ? args.name.trim().slice(0, MAX_HOST_NAME) : '';
+    post({
+      type: 'orca-spatial/add-host',
+      pairingCode: args.pairingCode.trim(),
+      name: name || null
+    });
+    return true;
+  }
+
+  /**
+   * Orca Web's browser preload keeps only a single activeEnvironment in localStorage, so using
+   * its "Add remote host" dialog for a second host overwrites the first. Intercept cross-origin
+   * pairing offers and hand them to Orca Spatial so each host opens in its own isolated WebView.
+   */
+  function installMultiHostHook() {
+    var api = window.api;
+    var re = api && api.runtimeEnvironments;
+    if (!re || typeof re !== 'object' || re.__orcaSpatialMultiHost) return;
+    try {
+      if (typeof re.verifyAndAddFromPairingCode === 'function') {
+        var origVerify = re.verifyAndAddFromPairingCode;
+        re.verifyAndAddFromPairingCode = function (args) {
+          if (tryHandoffDifferentHost(args)) {
+            return Promise.resolve({
+              ok: false,
+              kind: 'environment-save-failed',
+              message: handoffMessage()
+            });
+          }
+          return origVerify.apply(this, arguments);
+        };
+      }
+      if (typeof re.addFromPairingCode === 'function') {
+        var origAdd = re.addFromPairingCode;
+        re.addFromPairingCode = function (args) {
+          if (tryHandoffDifferentHost(args)) {
+            return Promise.reject(new Error(handoffMessage()));
+          }
+          return origAdd.apply(this, arguments);
+        };
+      }
+      re.__orcaSpatialMultiHost = true;
+    } catch (e) { /* read-only runtimeEnvironments: keep polling normally */ }
+  }
+
   function start() {
+    installMultiHostHook();
     post({ type: 'orca-spatial/hello' });
     subscribeAll();
     refresh(false);

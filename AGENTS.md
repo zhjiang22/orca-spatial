@@ -20,7 +20,7 @@ Orca 的 PICO 空间版：
 | `data/HubEnvironment.kt` | `AgentHub` 的时钟、日志和调度器接缝：应用里是系统的那一套，单元测试里换成虚拟时间 |
 | `platform/LinkActivity.kt` | 无界面的深链跳板：把 `orcaspatial://` 链接交给已打开的工作台 |
 | `core/AttentionPolicy.kt` | 注意力阶梯：何时闪烁、响、弹通知条，何时因看过、已处理、稍后提醒或免打扰而停止 |
-| `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、链路健康 `LinkHealth`、界面该怎么称呼链路状态 `LinkStatus`、提醒和"打开"发给哪个工作台 `WorkbenchRouting`、文件选择器类型 `FilePickerTypes`、星图规划 `OrbitLayout.layout`、星球飞行 `OrbitMotion`、松手判定 `DropRules`、清除与撤销 `ClearQueue`、哪些提醒会结束示例预览 `PreviewInterruption`、视觉、提示规则、注意力阶梯），均有单元测试 |
+| `core/*` | 纯 Kotlin 逻辑（配对链接、导航策略、桥协议、链路健康 `LinkHealth`、界面该怎么称呼链路状态 `LinkStatus`、多主机标签页状态 `HostTabs`、提醒和"打开"发给哪个工作台 `WorkbenchRouting`、文件选择器类型 `FilePickerTypes`、星图规划 `OrbitLayout.layout`、星球飞行 `OrbitMotion`、松手判定 `DropRules`、清除与撤销 `ClearQueue`、哪些提醒会结束示例预览 `PreviewInterruption`、视觉、提示规则、注意力阶梯），均有单元测试 |
 | `.pico/accessibility/contract.json` | 无障碍 contract。`.pico/` 被 pico-cli 管理的 `.gitignore` 区块忽略，区块之后的例外规则只把 `.pico/accessibility/` 加回版本控制 |
 | `tools/bridge-tests/`、`tools/orbit_lifecycle_check.sh`、`tools/simulate_agent_hooks.sh` | 桥脚本的 Node 测试、星图生命周期回归、端到端测试用的替身智能体（这一行和上一行的路径相对仓库根目录） |
 
@@ -134,8 +134,8 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
 ## 验证
 
 ```bash
-./gradlew testDebugUnitTest                                   # 218 个单元测试
-node --test tools/bridge-tests/                               # 31 个桥脚本测试（零依赖；CI 用 Node 22）
+./gradlew testDebugUnitTest                                   # 233 个单元测试
+node --test tools/bridge-tests/                               # 33 个桥脚本测试（零依赖；CI 用 Node 22）
 tools/orbit_lifecycle_check.sh emulator-5554                  # 星图生命周期回归（应用已启动、工作台工具栏可见、示例数据关着）
 # 这个脚本属于 pico-cli 托管的 .claude/skills/（被 .gitignore 忽略，不在仓库里）；检出里没有时，先用 PICO 的项目配置流程把托管文件装回来
 python3 -I .claude/skills/spatial-sdk-guideline/scripts/check_experimental_api_opt_in.py --target .

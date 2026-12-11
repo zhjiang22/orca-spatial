@@ -379,13 +379,13 @@ fun AgentOrbitWindow() {
                 },
             attachments = {
                 labelled.forEach { agent ->
-                    AttachmentPanel(id = labelId(agent.id), size = null) { OrbLabel(agent, waiting[agent.id], now) }
+                    AttachmentPanel(id = labelId(agent.id), size = null) { OrbLabel(agent, waiting[agent.id], now, snapshot.source == SnapshotSource.LIVE && snapshot.hostCount > 1) }
                 }
                 selected?.let { agent ->
                     AttachmentPanel(id = DETAILS_ID, size = detailsSize) {
                         AgentDetails(
                             agent = agent,
-                            live = snapshot.source == SnapshotSource.LIVE,
+                            live = snapshot.source == SnapshotSource.LIVE, showHost = snapshot.source == SnapshotSource.LIVE && snapshot.hostCount > 1,
                             canSnooze = agent.status.needsYou && waiting[agent.id]?.snoozed != true,
                             canClear = AgentHub.canClear(agent),
                             onOpen = { AgentHub.open(agent.id) },
@@ -421,7 +421,7 @@ fun AgentOrbitWindow() {
     OrbitToolbar(
         status = linkStatus(snapshot, link),
         demo = demo,
-        unloadedWorktrees = snapshot.unloadedWorktrees,
+        unloadedWorktrees = snapshot.unloadedWorktrees, hostCount = if (snapshot.source == SnapshotSource.LIVE) snapshot.hostCount else 0,
         onDemoChange = { AgentHub.setDemo(it) },
     )
 }
@@ -490,13 +490,18 @@ private fun syncScene(
 }
 
 @Composable
-private fun OrbLabel(agent: AgentSummary, waiting: AttentionItem?, now: Long) {
+private fun OrbLabel(agent: AgentSummary, waiting: AttentionItem?, now: Long, showHost: Boolean = false) {
     val color = if (waiting?.snoozed == true) OrbVisuals.snoozedStyle().color else OrbVisuals.styleOf(agent.status).color
     val status = statusLabel(agent.status)
-    val detail = when {
+    val baseDetail = when {
         waiting == null -> status
         waiting.snoozed -> stringResource(R.string.orbit_snoozed_until, waitingMinutesLeft(waiting.snoozedUntil, now))
         else -> stringResource(R.string.orbit_status_waited, status, waitedText(waiting.since, now))
+    }
+    val detail = if (showHost && !agent.hostLabel.isNullOrBlank()) {
+        stringResource(R.string.orbit_status_workspace, agent.hostLabel, baseDetail)
+    } else {
+        baseDetail
     }
     Row(
         modifier = Modifier
@@ -524,6 +529,7 @@ private fun OrbLabel(agent: AgentSummary, waiting: AttentionItem?, now: Long) {
 private fun AgentDetails(
     agent: AgentSummary,
     live: Boolean,
+    showHost: Boolean = false,
     canSnooze: Boolean,
     canClear: Boolean,
     onOpen: () -> Unit,
@@ -541,8 +547,12 @@ private fun AgentDetails(
     ) {
         Text(agent.title, style = PicoTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val status = statusLabel(agent.status)
+        val location = listOfNotNull(
+            agent.hostLabel?.takeIf { showHost && it.isNotBlank() },
+            agent.workspace?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }
         Text(
-            agent.workspace?.let { stringResource(R.string.orbit_status_workspace, status, it) } ?: status,
+            location?.let { stringResource(R.string.orbit_status_workspace, status, it) } ?: status,
             style = PicoTheme.typography.bodyMedium,
             color = if (agent.status.needsYou) PicoTheme.colorScheme.alert else PicoTheme.colorScheme.labelSecondary,
         )
@@ -622,7 +632,7 @@ fun waitedText(resources: Resources, since: Long, now: Long): String {
 private fun waitingMinutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0L) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
 
 @Composable
-private fun OrbitToolbar(status: LinkStatus, demo: Boolean, unloadedWorktrees: Int, onDemoChange: (Boolean) -> Unit) {
+private fun OrbitToolbar(status: LinkStatus, demo: Boolean, unloadedWorktrees: Int, hostCount: Int = 0, onDemoChange: (Boolean) -> Unit) {
     Toolbar {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -639,6 +649,13 @@ private fun OrbitToolbar(status: LinkStatus, demo: Boolean, unloadedWorktrees: I
                 LinkStatus.Offline -> stringResource(R.string.toolbar_link_offline) to PicoTheme.colorScheme.labelSecondary
             }
             Text(badge, style = PicoTheme.typography.labelMedium, color = badgeColor)
+            if (hostCount > 1) {
+                Text(
+                    stringResource(R.string.hosts_count_badge, hostCount),
+                    style = PicoTheme.typography.labelMedium,
+                    color = PicoTheme.colorScheme.labelSecondary,
+                )
+            }
             if (status.needsYou > 0) {
                 Text(
                     // While the status is unavailable, the count is the last known one.

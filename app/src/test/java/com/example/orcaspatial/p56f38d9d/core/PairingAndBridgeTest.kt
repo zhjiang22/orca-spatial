@@ -55,6 +55,11 @@ class PairingLinksTest {
         val t = target("orca://pair?code=$c")
         assertEquals("https://box.example.com/orca/web-index.html", t.homeUrl)
         assertEquals("https://box.example.com:443", t.origin)
+
+        val httpOffer = code("""{"v":2,"endpoint":"http://192.168.1.8:6768","deviceToken":"t","publicKeyB64":"k","scope":"runtime"}""")
+        val t2 = target("orca://pair?code=$httpOffer")
+        assertEquals("http://192.168.1.8:6768/web-index.html", t2.homeUrl)
+        assertEquals("http://192.168.1.8:6768", t2.origin)
     }
 
     @Test
@@ -379,5 +384,28 @@ class BridgeProtocolTest {
         assertEquals(102, (BridgeProtocol.parse(alsoTruncated, now) as BridgeMessage.Snapshot).snapshot.unloadedWorktrees)
         val small = BridgeProtocol.parse("""{"type":"orca-spatial/snapshot","v":1,"worktrees":[{"worktreeId":"w","agents":[{"paneKey":"a","state":"done"}]}]}""", now)
         assertEquals(0, (small as BridgeMessage.Snapshot).cappedWorktrees)
+    }
+
+    @Test
+    fun addHostMessageParsesValidPairingAndNeverPrintsSecret() {
+        val offer = """{"v":2,"endpoint":"ws://192.168.1.35:6768","deviceToken":"super-secret-token","publicKeyB64":"cGs=","scope":"runtime"}"""
+        val code = Base64.getUrlEncoder().withoutPadding().encodeToString(offer.toByteArray(Charsets.UTF_8))
+        val parsed = BridgeProtocol.parse(
+            """{"type":"orca-spatial/add-host","v":1,"name":"  Linux Dev  ","pairingCode":"orca://pair?code=$code"}""",
+            now,
+        )
+        assertTrue(parsed is BridgeMessage.AddHost)
+        val addHost = parsed as BridgeMessage.AddHost
+        assertEquals("http://192.168.1.35:6768", addHost.target.origin)
+        assertEquals("http://192.168.1.35:6768/web-index.html", addHost.target.homeUrl)
+        assertTrue(addHost.target.carriesPairing)
+        assertEquals("Linux Dev", addHost.name)
+        assertFalse("toString never prints token", addHost.toString().contains("super-secret-token"))
+        assertFalse("toString never prints code", addHost.toString().contains(code))
+
+        val mobileOffer = """{"v":2,"endpoint":"ws://192.168.1.35:6768","deviceToken":"tok","publicKeyB64":"cGs=","scope":"mobile"}"""
+        val mobileCode = Base64.getUrlEncoder().withoutPadding().encodeToString(mobileOffer.toByteArray(Charsets.UTF_8))
+        assertNull(BridgeProtocol.parse("""{"type":"orca-spatial/add-host","v":1,"pairingCode":"orca://pair?code=$mobileCode"}""", now))
+        assertNull(BridgeProtocol.parse("""{"type":"orca-spatial/add-host","v":1,"pairingCode":"javascript:alert(1)"}""", now))
     }
 }

@@ -51,7 +51,9 @@ private const val MAX_ROWS = 4
  */
 @Composable
 fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) -> Unit) {
-    val sample = AgentHub.snapshot.collectAsState().value.source == SnapshotSource.DEMO
+    val snap = AgentHub.snapshot.collectAsState().value
+    val sample = snap.source == SnapshotSource.DEMO
+    val showHost = snap.source == SnapshotSource.LIVE && snap.hostCount > 1
     val asking = items.filter { !it.snoozed }
     if (asking.isEmpty()) return
     val snoozed = items.size - asking.size
@@ -77,7 +79,7 @@ fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) 
             }
             asking.take(MAX_ROWS).forEachIndexed { index, item ->
                 // Depth encodes urgency: the longest-waiting agent floats closest to the user.
-                RailRow(item, now, liftDp = (MAX_ROWS - index) * 4, onClick = { onOpen(item) })
+                RailRow(item, now, showHost = showHost, liftDp = (MAX_ROWS - index) * 4, onClick = { onOpen(item) })
             }
             if (asking.size > MAX_ROWS) {
                 Text(
@@ -98,9 +100,14 @@ fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) 
 }
 
 @Composable
-private fun RailRow(item: AttentionItem, now: Long, liftDp: Int, onClick: () -> Unit) {
+private fun RailRow(item: AttentionItem, now: Long, showHost: Boolean, liftDp: Int, onClick: () -> Unit) {
     val color = OrbVisuals.styleOf(item.status).color
-    val detail = stringResource(R.string.orbit_status_waited, statusLabel(item.status), waitedText(item.since, now))
+    val baseDetail = stringResource(R.string.orbit_status_waited, statusLabel(item.status), waitedText(item.since, now))
+    val detail = if (showHost && !item.hostLabel.isNullOrBlank()) {
+        stringResource(R.string.orbit_status_workspace, item.hostLabel, baseDetail)
+    } else {
+        baseDetail
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

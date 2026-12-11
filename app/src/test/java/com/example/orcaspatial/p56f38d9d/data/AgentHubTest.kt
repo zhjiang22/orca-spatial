@@ -14,6 +14,7 @@ import com.example.orcaspatial.p56f38d9d.core.AttentionItem
 import com.example.orcaspatial.p56f38d9d.core.AttentionLevel
 import com.example.orcaspatial.p56f38d9d.core.ClearQueue
 import com.example.orcaspatial.p56f38d9d.core.DemoAgents
+import com.example.orcaspatial.p56f38d9d.core.HostIds
 import com.example.orcaspatial.p56f38d9d.core.LinkHealth
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.example.orcaspatial.p56f38d9d.core.UndoableClear
@@ -126,22 +127,23 @@ class AgentHubTest {
         // between fell between two reads: both find it waiting, only Orca's state clock moved.
         val actions = hub.record(AgentHub.actions)
         val nudges = hub.record(AgentHub.nudges)
+        val idA1 = HostIds.scope(ORIGIN_A, "a1")
         AgentHub.registerSource(A, ORIGIN_A)
         workbench("front", origin = ORIGIN_A, sighted = true, focused = true)
         snapshot(A, Row("a1", WORKING, stateSince = EPOCH - 30_000))
         snapshot(A, Row("a1", PERMISSION, stateSince = EPOCH - 400))
-        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open("a1"))
-        assertTrue(attentionOf("a1").acknowledged)
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open(idA1))
+        assertTrue(attentionOf(idA1).acknowledged)
         actions.clear()
 
         hub.advance(8_000)
         snapshot(A, Row("a1", PERMISSION, stateSince = EPOCH + 3_600))
         assertEquals(
             "a new request flashes (without a chime: 8 s after the first one's)",
-            listOf(AttentionAction.Flash(mapOf("a1" to AttentionCue.NEEDS_YOU))),
+            listOf(AttentionAction.Flash(mapOf(idA1 to AttentionCue.NEEDS_YOU))),
             actions,
         )
-        val asked = attentionOf("a1")
+        val asked = attentionOf(idA1)
         assertFalse(asked.acknowledged)
         assertEquals(AttentionLevel.NOTICE, asked.level)
         assertEquals(EPOCH + 3_600, asked.since)
@@ -149,16 +151,16 @@ class AgentHubTest {
         hub.advance(45_000)
         assertEquals(
             "and escalates like any new request",
-            listOf(NudgeRequest("front", AttentionAction.Nudge("a1", "Agent a1", EPOCH + 3_600))),
+            listOf(NudgeRequest("front", AttentionAction.Nudge(idA1, "Agent a1", EPOCH + 3_600))),
             nudges,
         )
-        assertEquals(AttentionLevel.NUDGE, attentionOf("a1").level)
+        assertEquals(AttentionLevel.NUDGE, attentionOf(idA1).level)
         hub.advance(135_000) // 3 min after the second request
         assertEquals(
-            AttentionAction.Chime(AttentionCue.NEEDS_YOU, "a1", count = 1, volume = 0.6f, reminder = true),
+            AttentionAction.Chime(AttentionCue.NEEDS_YOU, idA1, count = 1, volume = 0.6f, reminder = true),
             actions.last(),
         )
-        assertEquals(AttentionLevel.INSIST, attentionOf("a1").level)
+        assertEquals(AttentionLevel.INSIST, attentionOf(idA1).level)
     }
 
     @Test
@@ -936,16 +938,17 @@ class AgentHubTest {
     @Test
     fun openFocusesTheWorktreeInAWorkbenchOnTheOwnersServer() {
         val focus = hub.record(AgentHub.focus)
+        val idA1 = HostIds.scope(ORIGIN_A, "a1")
         AgentHub.registerSource(A, ORIGIN_A)
         workbench("left", origin = ORIGIN_A)
         workbench("right", origin = ORIGIN_A, sighted = true, focused = true)
         snapshot(A, Row("a1", WAITING, worktreeId = "wt-1"))
 
-        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open("a1", fromWindow = "left"))
-        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open("a1"))
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open(idA1, fromWindow = "left"))
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open(idA1))
         assertEquals(
             "the window it came from, else the one most likely in use",
-            listOf(FocusRequest("wt-1", "left"), FocusRequest("wt-1", "right")),
+            listOf(FocusRequest("wt-1", "left", ORIGIN_A), FocusRequest("wt-1", "right", ORIGIN_A)),
             focus,
         )
     }
@@ -953,6 +956,8 @@ class AgentHubTest {
     @Test
     fun openFromAWorkbenchOnAnotherServerGoesToOneOnTheOwnersServer() {
         val focus = hub.record(AgentHub.focus)
+        val idA1 = HostIds.scope(ORIGIN_A, "a1")
+        val idB1 = HostIds.scope(ORIGIN_B, "b1")
         AgentHub.registerSource(A, ORIGIN_A)
         AgentHub.registerSource(B, ORIGIN_B)
         workbench("desk", origin = ORIGIN_A)
@@ -960,24 +965,30 @@ class AgentHubTest {
         snapshot(A, Row("a1", WAITING, worktreeId = "wt-1"))
         snapshot(B, Row("b1", WAITING, worktreeId = "wt-9"))
 
-        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open("a1", fromWindow = "lab"))
-        assertEquals(listOf(FocusRequest("wt-1", "desk")), focus)
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open(idA1, fromWindow = "lab"))
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open(idB1, fromWindow = "desk"))
+        assertEquals(
+            listOf(FocusRequest("wt-1", "desk", ORIGIN_A), FocusRequest("wt-9", "lab", ORIGIN_B)),
+            focus,
+        )
     }
 
     @Test
     fun withoutAWorkbenchOnTheOwnersServerTheOrbitSelectsTheAgent() {
         val focus = hub.record(AgentHub.focus)
         val select = hub.record(AgentHub.select)
+        val idA1 = HostIds.scope(ORIGIN_A, "a1")
+        val idA2 = HostIds.scope(ORIGIN_A, "a2")
         AgentHub.registerSource(A, ORIGIN_A)
         workbench("lab", origin = ORIGIN_B, sighted = true, focused = true)
         workbench("connect", connected = false)
         snapshot(A, Row("a1", WAITING, worktreeId = "wt-1"), Row("a2", WAITING, worktreeId = null))
 
-        assertEquals(OpenResult.SHOWN_IN_ORBIT, AgentHub.open("a1", fromWindow = "lab"))
+        assertEquals(OpenResult.SHOWN_IN_ORBIT, AgentHub.open(idA1, fromWindow = "lab"))
         workbench("desk", origin = ORIGIN_A)
-        assertEquals("no worktree to select", OpenResult.SHOWN_IN_ORBIT, AgentHub.open("a2", fromWindow = "desk"))
+        assertEquals("no worktree to select", OpenResult.SHOWN_IN_ORBIT, AgentHub.open(idA2, fromWindow = "desk"))
         assertEquals(emptyList<FocusRequest>(), focus)
-        assertEquals(listOf("a1", "a2"), select)
+        assertEquals(listOf(idA1, idA2), select)
     }
 
     @Test
@@ -1160,11 +1171,13 @@ class AgentHubTest {
         hub.advance(45_000)
         send(A, Bridge.error("Timed out reading $paneKey in $worktree"))
         send(A, Bridge.HEARTBEAT)
-        AgentHub.open(paneKey)
-        AgentHub.markRead(finished.paneKey)
-        AgentHub.clear(finished.paneKey)
-        AgentHub.undoClear(finished.paneKey)
-        AgentHub.clear(finished.paneKey)
+        val scopedPane = HostIds.scope(ORIGIN_A, paneKey)
+        val scopedDone = HostIds.scope(ORIGIN_A, finished.paneKey)
+        AgentHub.open(scopedPane)
+        AgentHub.markRead(scopedDone)
+        AgentHub.clear(scopedDone)
+        AgentHub.undoClear(scopedDone)
+        AgentHub.clear(scopedDone)
         hub.advance(ClearQueue.UNDO_MILLIS)
         send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"))
         hub.advance(LinkHealth.STALE_AFTER_MILLIS + 1_000)
@@ -1188,7 +1201,8 @@ class AgentHubTest {
         workbench("desk", origin = ORIGIN_A, sighted = true, focused = true)
         snapshot(A, Row("a1", WORKING), Row("a2", DONE, clearable = true))
         snapshot(A, Row("a1", WAITING), Row("a2", DONE, clearable = true)) // its pop-up is due at 45 s
-        AgentHub.clear("a2")
+        val scopedA2 = HostIds.scope(ORIGIN_A, "a2")
+        AgentHub.clear(scopedA2)
         AgentHub.setQuiet(true)
         AgentHub.orbitWindowOpened()
         AgentHub.setOrbitInView(true)
@@ -1196,11 +1210,12 @@ class AgentHubTest {
         hub.reset()
         assertEquals(AgentSnapshot.EMPTY, AgentHub.snapshot.value)
         assertEquals(LiveLinkState.Offline, AgentHub.link.value)
+        assertTrue(AgentHub.hostStatuses.value.isEmpty())
         assertFalse(AgentHub.quiet.value)
         assertEquals(0, AgentHub.orbitOpen.value)
         assertTrue(AgentHub.attention.value.isEmpty())
         assertNull(AgentHub.undoableClear.value)
-        assertFalse("nothing left to undo", AgentHub.undoClear("a2"))
+        assertFalse("nothing left to undo", AgentHub.undoClear(scopedA2))
         assertNull(AgentHub.preferredWorkbench(connectedOnly = false))
         hub.advance(60_000)
         assertEquals("the old clear timer is gone", emptyList<WorkbenchCommand>(), commands)
@@ -1239,6 +1254,192 @@ class AgentHubTest {
         assertTrue("a new preview starts with every sample agent", DOCS in shown())
     }
 
+    // --- 9. Multi-host aggregation --------------------------------------------------------------
+
+    @Test
+    fun multipleDistinctHostsAggregateSimultaneouslyWithoutCollision() {
+        val actions = hub.record(AgentHub.actions)
+        AgentHub.registerSource(A, ORIGIN_A, label = "Mac Studio")
+        AgentHub.registerSource(B, ORIGIN_B, label = "Linux Dev")
+
+        // Both hosts have an agent with the EXACT same pane key and coordinator key.
+        snapshot(A, Row("pane-1", WORKING, worktreeId = "wt-a"), Row("worker-1", WORKING, childOf = "pane-1"))
+        snapshot(B, Row("pane-1", WAITING, worktreeId = "wt-b"), Row("worker-1", WORKING, childOf = "pane-1"))
+
+        val idA1 = HostIds.scope(ORIGIN_A, "pane-1")
+        val idAWorker = HostIds.scope(ORIGIN_A, "worker-1")
+        val idB1 = HostIds.scope(ORIGIN_B, "pane-1")
+        val idBWorker = HostIds.scope(ORIGIN_B, "worker-1")
+
+        assertEquals(setOf(idA1, idAWorker, idB1, idBWorker), shown().toSet())
+        assertEquals(2, AgentHub.snapshot.value.hostCount)
+        assertEquals(LiveLinkState.Live(4), AgentHub.link.value)
+        assertEquals("both hosts started from baselines, no alerts replayed", emptyList<AttentionAction>(), actions)
+
+        val byId = AgentHub.snapshot.value.agents.associateBy { it.id }
+        assertEquals("Mac Studio", byId.getValue(idA1).hostLabel)
+        assertEquals("Linux Dev", byId.getValue(idB1).hostLabel)
+        assertEquals("pane-1", byId.getValue(idA1).paneKey)
+        assertEquals("pane-1", byId.getValue(idB1).paneKey)
+        assertEquals("workers stay scoped to their own host coordinator", idA1, byId.getValue(idAWorker).childOf)
+        assertEquals(idB1, byId.getValue(idBWorker).childOf)
+
+        val statuses = AgentHub.hostStatuses.value
+        assertEquals(LiveLinkState.Live(2), statuses.getValue(ORIGIN_A).link)
+        assertEquals(0, statuses.getValue(ORIGIN_A).needsYouCount)
+        assertEquals(LiveLinkState.Live(2), statuses.getValue(ORIGIN_B).link)
+        assertEquals(1, statuses.getValue(ORIGIN_B).needsYouCount)
+    }
+
+    @Test
+    fun twoSourcesOnTheSameHostDeduplicateAndFailOverCleanly() {
+        AgentHub.registerSource(A, ORIGIN_A, label = "Mac Studio")
+        AgentHub.registerSource(C, ORIGIN_A, label = "Mac Studio")
+
+        snapshot(A, Row("a1", WORKING))
+        snapshot(C, Row("a1", WORKING), Row("a2", DONE))
+        assertEquals("same-origin backup does not duplicate agents", listOf(HostIds.scope(ORIGIN_A, "a1")), shown())
+        assertEquals(1, AgentHub.snapshot.value.hostCount)
+
+        AgentHub.releaseSource(A)
+        assertEquals(
+            "backup source on the same origin takes over",
+            listOf(HostIds.scope(ORIGIN_A, "a1"), HostIds.scope(ORIGIN_A, "a2")),
+            shown(),
+        )
+        assertEquals(1, AgentHub.snapshot.value.hostCount)
+        assertEquals(LiveLinkState.Live(2), AgentHub.link.value)
+    }
+
+    @Test
+    fun addingOrClosingOneHostNeverDisturbsAnotherHostsLadder() {
+        val actions = hub.record(AgentHub.actions)
+        val nudges = hub.record(AgentHub.nudges)
+        AgentHub.registerSource(A, ORIGIN_A, label = "Mac Studio")
+        AgentHub.registerSource(B, ORIGIN_B, label = "Linux Dev")
+        workbench("wb", origin = ORIGIN_A, sighted = true, focused = true, openOrigins = setOf(ORIGIN_A, ORIGIN_B))
+
+        // Host A starts waiting (escalation due in 45 s).
+        snapshot(A, Row("a1", WORKING))
+        snapshot(A, Row("a1", WAITING))
+        actions.clear()
+        val idA1 = HostIds.scope(ORIGIN_A, "a1")
+        assertEquals(AttentionLevel.NOTICE, attentionOf(idA1).level)
+
+        // 20 s later, Host B connects with an already-waiting agent (baseline: no chime/flash).
+        hub.advance(20_000)
+        snapshot(B, Row("b1", WAITING))
+        val idB1 = HostIds.scope(ORIGIN_B, "b1")
+        assertEquals("Host B's baseline emits no cues", emptyList<AttentionAction>(), actions)
+        assertEquals(AttentionLevel.QUIET, attentionOf(idB1).level)
+        assertEquals("Host A keeps its NOTICE level", AttentionLevel.NOTICE, attentionOf(idA1).level)
+
+        // 10 s later, Host B disconnects: Host A is undisturbed and still nudges at 45 s.
+        hub.advance(10_000)
+        AgentHub.releaseSource(B)
+        assertEquals(listOf(idA1), shown())
+        assertEquals(1, AgentHub.snapshot.value.hostCount)
+
+        hub.advance(15_000)
+        assertEquals(listOf(idA1), nudges.map { it.nudge.agentId })
+        assertEquals(AttentionLevel.NUDGE, attentionOf(idA1).level)
+    }
+
+    @Test
+    fun clearAndMarkReadRouteRawPaneKeysToTheExactOwningHost() {
+        val commands = hub.record(AgentHub.commands)
+        AgentHub.registerSource(A, ORIGIN_A, label = "Mac Studio")
+        AgentHub.registerSource(B, ORIGIN_B, label = "Linux Dev")
+
+        val doneAtA = EPOCH - 10_000
+        val doneAtB = EPOCH - 5_000
+        snapshot(A, Row("same-pane", DONE, unread = true, clearable = true, stateSince = doneAtA))
+        snapshot(B, Row("same-pane", DONE, unread = true, clearable = true, stateSince = doneAtB))
+
+        val idA = HostIds.scope(ORIGIN_A, "same-pane")
+        val idB = HostIds.scope(ORIGIN_B, "same-pane")
+
+        AgentHub.markRead(idB)
+        assertEquals(
+            listOf(WorkbenchCommand(B, WorkbenchCommand.Action.MARK_READ, listOf("same-pane"), doneAtB)),
+            commands,
+        )
+        commands.clear()
+
+        assertTrue(AgentHub.clear(idA))
+        assertTrue(AgentHub.clear(idB))
+        assertEquals(emptyList<String>(), shown())
+        assertEquals("undo prompt offers the most recent clear across hosts", idB, AgentHub.undoableClear.value?.agentId)
+        assertTrue(AgentHub.undoClear(idB))
+        assertEquals(listOf(idB), shown())
+        assertEquals(idA, AgentHub.undoableClear.value?.agentId)
+
+        hub.advance(ClearQueue.UNDO_MILLIS)
+        assertEquals(
+            "raw pane key goes only to Host A's WebView",
+            listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("same-pane"))),
+            commands,
+        )
+
+        // If Host A refuses its clear, only Host A's agent reappears.
+        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"))
+        assertEquals(setOf(idA, idB), shown().toSet())
+    }
+
+    @Test
+    fun openRoutesToBackgroundTabInMultiHostWorkbench() {
+        val focus = hub.record(AgentHub.focus)
+        AgentHub.registerSource(A, ORIGIN_A, label = "Mac Studio")
+        AgentHub.registerSource(B, ORIGIN_B, label = "Linux Dev")
+        workbench("wb", origin = ORIGIN_A, sighted = true, focused = true, openOrigins = setOf(ORIGIN_A, ORIGIN_B))
+
+        snapshot(A, Row("a1", WORKING, worktreeId = "wt-a"))
+        snapshot(B, Row("b1", WAITING, worktreeId = "wt-b"))
+
+        val idB1 = HostIds.scope(ORIGIN_B, "b1")
+        assertEquals(OpenResult.FOCUSED_IN_WORKBENCH, AgentHub.open(idB1, fromWindow = "wb"))
+        assertEquals(listOf(FocusRequest("wt-b", "wb", ORIGIN_B)), focus)
+    }
+
+    @Test
+    fun perHostLinkDegradationAndPreviewInterruptionFromSecondHost() {
+        val actions = hub.record(AgentHub.actions)
+        AgentHub.registerSource(A, ORIGIN_A, label = "Mac Studio")
+        AgentHub.registerSource(B, ORIGIN_B, label = "Linux Dev")
+
+        snapshot(A, Row("a1", WORKING))
+        snapshot(B, Row("b1", WORKING))
+        assertEquals(LiveLinkState.Live(2), AgentHub.link.value)
+
+        // Host B degrades while Host A stays live.
+        send(B, Bridge.error("stalled"))
+        assertEquals(LiveLinkState.Degraded("stalled"), AgentHub.link.value)
+        assertEquals(LiveLinkState.Live(1), AgentHub.hostStatuses.value.getValue(ORIGIN_A).link)
+        assertEquals(LiveLinkState.Degraded("stalled"), AgentHub.hostStatuses.value.getValue(ORIGIN_B).link)
+
+        send(B, Bridge.HEARTBEAT)
+        assertEquals(LiveLinkState.Live(2), AgentHub.link.value)
+
+        // Turn on sample preview; a new request on Host B ends the preview and restores BOTH hosts.
+        AgentHub.setDemo(true)
+        assertEquals(SnapshotSource.DEMO, AgentHub.snapshot.value.source)
+        actions.clear()
+
+        snapshot(B, Row("b1", PERMISSION))
+        val idB1 = HostIds.scope(ORIGIN_B, "b1")
+        assertFalse(AgentHub.demo.value)
+        assertEquals(SnapshotSource.LIVE, AgentHub.snapshot.value.source)
+        assertEquals(2, AgentHub.snapshot.value.hostCount)
+        assertEquals(setOf(HostIds.scope(ORIGIN_A, "a1"), idB1), shown().toSet())
+        assertEquals(AttentionAction.Flash(mapOf(idB1 to AttentionCue.NEEDS_YOU)), actions.first())
+
+        // Updating a host label propagates to shown agents, attention items and hostStatuses.
+        AgentHub.updateHostLabel(ORIGIN_B, "GPU Box")
+        assertEquals("GPU Box", AgentHub.snapshot.value.agents.single { it.id == idB1 }.hostLabel)
+        assertEquals("GPU Box", attentionOf(idB1).hostLabel)
+        assertEquals("GPU Box", AgentHub.hostStatuses.value.getValue(ORIGIN_B).label)
+    }
+
     // --- Helpers --------------------------------------------------------------------------------
 
     private fun send(source: String, message: String) = AgentHub.onBridgeMessage(source, message)
@@ -1272,7 +1473,11 @@ class AgentHubTest {
         sighted: Boolean = false,
         focused: Boolean = false,
         primary: Boolean = false,
-    ) = AgentHub.updateWorkbench(id, WorkbenchPresence(primary, connected, sighted, focused, origin.takeIf { connected }))
+        openOrigins: Set<String> = if (connected) setOf(origin) else emptySet(),
+    ) = AgentHub.updateWorkbench(
+        id,
+        WorkbenchPresence(primary, connected, sighted, focused, origin.takeIf { connected }, openOrigins),
+    )
 
     private companion object {
         /** Bridge source ids: one per Workbench WebView. */

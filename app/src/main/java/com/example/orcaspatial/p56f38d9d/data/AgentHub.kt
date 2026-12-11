@@ -12,6 +12,7 @@ import com.example.orcaspatial.p56f38d9d.core.BridgeMessage
 import com.example.orcaspatial.p56f38d9d.core.BridgeProtocol
 import com.example.orcaspatial.p56f38d9d.core.ClearQueue
 import com.example.orcaspatial.p56f38d9d.core.DemoAgents
+import com.example.orcaspatial.p56f38d9d.core.HostIds
 import com.example.orcaspatial.p56f38d9d.core.LinkHealth
 import com.example.orcaspatial.p56f38d9d.core.PreviewInterruption
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
@@ -42,24 +43,35 @@ sealed interface LiveLinkState {
     data class Degraded(val message: String) : LiveLinkState
 }
 
-/** Where a Workbench window is and what it shows; used to route reminders and "open" requests. */
+/** Per-host live summary for Workbench host tabs and the Hosts manager. */
+data class HostStatus(
+    val origin: String,
+    val label: String,
+    val link: LiveLinkState,
+    val agentCount: Int,
+    val needsYouCount: Int,
+)
+
+/** Where a Workbench window is and what hosts it holds; used to route reminders and "open" requests. */
 data class WorkbenchPresence(
     val primary: Boolean,
-    /** Shows Orca Web rather than the connect page. */
+    /** Shows Orca Web rather than only the connect page. */
     val connected: Boolean,
     /** Inside the user's field of view. */
     val sighted: Boolean,
     val focused: Boolean,
-    /** Origin (`scheme://host:port`) of the Orca server it shows; null on the connect page. */
+    /** Origin (`scheme://host:port`) of the active host tab it shows; null on the connect page. */
     val origin: String? = null,
+    /** Every host origin currently kept alive as a tab in this window (active and background). */
+    val openOrigins: Set<String> = origin?.let(::setOf) ?: emptySet(),
 )
 
 /**
  * Select a worktree in Orca Web in one Workbench window (null: the primary Workbench). The hub
- * sends it only to a window showing the agent's server; that window tells the user if Orca Web
- * still cannot find the worktree.
+ * sends it only to a window holding the agent's server; [hostOrigin] tells a multi-tab window
+ * which host tab to activate before focusing the worktree.
  */
-data class FocusRequest(val worktreeId: String, val windowId: String?)
+data class FocusRequest(val worktreeId: String, val windowId: String?, val hostOrigin: String? = null)
 
 /**
  * Show a reminder in one Workbench window (null: the primary Workbench). [sample]: it is about
@@ -68,8 +80,8 @@ data class FocusRequest(val worktreeId: String, val windowId: String?)
 data class NudgeRequest(val windowId: String?, val nudge: AttentionAction.Nudge, val sample: Boolean = false)
 
 /**
- * A command for the Orca Web page of one Workbench: the one whose server the headset follows.
- * Only pane keys (and a host timestamp) cross into the page.
+ * A command for the Orca Web page of one Workbench: the owning bridge of that agent's server.
+ * Only raw host pane keys (and a host timestamp) cross into the page.
  */
 data class WorkbenchCommand(
     val sourceId: String,
@@ -83,9 +95,9 @@ data class WorkbenchCommand(
 
 /** What opening an agent from the spatial chrome did. */
 enum class OpenResult {
-    /** Its worktree was selected in a Workbench showing Orca Web. */
+    /** Its worktree was selected in a Workbench holding its server. */
     FOCUSED_IN_WORKBENCH,
-    /** Sample data, or no worktree: the Agent Orbit selects it instead. */
+    /** Sample data, or no worktree / no window for its server: the Agent Orbit selects it instead. */
     SHOWN_IN_ORBIT,
     UNKNOWN,
 }
@@ -94,17 +106,22 @@ enum class OpenResult {
  * Process-wide agent state shared by every spatial window (each WindowContainer is its own
  * Activity in the same process). All mutations happen on the main thread.
  *
- * Several Workbench windows may each run the bridge. Only one of them - the owner - feeds the
- * shared state at a time, so two windows on two servers cannot fight over the orbit. When the
- * owner goes away (window closed, server changed, renderer crashed), the next window that has a
- * snapshot takes over, or the state goes offline instead of showing stale "live" data.
+ * Multiple remote Orca hosts (distinct origins) feed the shared state simultaneously — whether
+ * kept as live tabs inside one Workbench window or spread across multiple Workbench windows.
+ * Multiple WebViews showing the *same* host (same origin) share one owner for that host so agents
+ * are never duplicated, with automatic failover if the owning WebView closes or crashes.
+ *
+ * Each host establishes its own baseline ([AttentionTracker]) and keeps its own pending clears
+ * ([ClearQueue]) and [LinkHealth], while a single shared [AttentionPolicy] merges chimes and
+ * nudges across all connected hosts.
  *
  * Live agents and sample agents (preview mode) each have their own attention ladder. The live one
- * keeps following the owner even while samples show, so a preview never hides a real agent that
- * needs the user: a request or a reminder from it ends the preview ([PreviewInterruption]).
+ * keeps following every connected host behind a preview too, so a preview never hides a real agent
+ * that needs the user ([PreviewInterruption]).
  */
 object AgentHub {
     private const val TAG = "OrcaAgentHub"
+    private const val UNREGISTERED_HOST = ""
     /** Statuses Orca's "Clear" accepts and "read" applies to: the turn is over. */
     private val FINISHED = setOf(AgentStatus.DONE, AgentStatus.FAILED, AgentStatus.INTERRUPTED, AgentStatus.UNCONFIRMED)
     /** Clocks, log and dispatcher: always [HubEnvironment.device] in the app; see [resetForTest]. */
@@ -113,11 +130,15 @@ object AgentHub {
 
     private val liveSnapshot = MutableStateFlow(AgentSnapshot.EMPTY)
     private val shownSnapshot = MutableStateFlow(AgentSnapshot.EMPTY)
-    /** What the spatial UI shows: live data, or labelled sample data in preview mode. */
+    /** What the spatial UI shows: aggregated live data from all connected hosts, or sample data. */
     val snapshot: StateFlow<AgentSnapshot> = shownSnapshot.asStateFlow()
 
     private val linkState = MutableStateFlow<LiveLinkState>(LiveLinkState.Offline)
     val link: StateFlow<LiveLinkState> = linkState.asStateFlow()
+
+    private val hostStatusMap = MutableStateFlow<Map<String, HostStatus>>(emptyMap())
+    /** Per-host link state and counts, keyed by origin (`scheme://host:port`). */
+    val hostStatuses: StateFlow<Map<String, HostStatus>> = hostStatusMap.asStateFlow()
 
     private val demoEnabled = MutableStateFlow(false)
     val demo: StateFlow<Boolean> = demoEnabled.asStateFlow()
@@ -127,7 +148,7 @@ object AgentHub {
     val quiet: StateFlow<Boolean> = quietMode.asStateFlow()
 
     private val attentionItems = MutableStateFlow<List<AttentionItem>>(emptyList())
-    /** Agents waiting on the user, with their attention level; still-asking ones first. */
+    /** Agents waiting on the user across all active hosts; still-asking ones first. */
     val attention: StateFlow<List<AttentionItem>> = attentionItems.asStateFlow()
 
     private val actionFlow = MutableSharedFlow<AttentionAction>(extraBufferCapacity = 64)
@@ -142,13 +163,13 @@ object AgentHub {
 
     private val commandFlow = MutableSharedFlow<WorkbenchCommand>(extraBufferCapacity = 8)
     /**
-     * Clear / mark-read commands for the owning Workbench's Orca Web. Sent only for something the
-     * user did (a gesture, a button, an accessibility action): they change the user's Orca.
+     * Clear / mark-read commands for the owning Workbench of the target agent's server.
+     * Sent only for explicit user actions (gesture, button, accessibility action).
      */
     val commands: SharedFlow<WorkbenchCommand> = commandFlow.asSharedFlow()
 
     private val selectRequests = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    /** Agents the Agent Orbit should select (opened from the rail or a reminder without Orca Web). */
+    /** Agents the Agent Orbit should select (opened without a matching Orca Web host). */
     val select: SharedFlow<String> = selectRequests.asSharedFlow()
 
     /** Number of open Agent Orbit windows; when > 0 they own the (positional) sound cues. */
@@ -157,30 +178,44 @@ object AgentHub {
     private var orbitInView = false
 
     /**
-     * The attention ladder of the live agents. It follows the owner's snapshots and the 1 s clock
-     * behind a preview too, where what it asks for can end the preview ([interruptPreview]).
+     * Shared attention escalation policy for all live hosts. Each live host runs its own
+     * [AttentionTracker] so connecting or disconnecting one host never replays alerts or resets
+     * the ladder of another host.
      */
-    private val liveLadder = Ladder()
-    /** The attention ladder of the sample agents: it runs during a preview and is empty otherwise. */
-    private val sampleLadder = Ladder()
+    private val livePolicy = AttentionPolicy()
+    /** Sample agents run their own isolated tracker + policy while preview mode is active. */
+    private val sampleTracker = AttentionTracker()
+    private val samplePolicy = AttentionPolicy()
     private var demoJob: Job? = null
 
-    /** Last snapshot of every Workbench bridge, keyed by its source id; [owner] feeds the UI. */
+    /** State of one live host (keyed by origin, or [UNREGISTERED_HOST] for unscoped tests). */
+    private class HostState(
+        val hostKey: String,
+        val origin: String?,
+        var owner: String,
+    ) {
+        val tracker = AttentionTracker()
+        val pendingClears = ClearQueue()
+        var rawSnapshot: AgentSnapshot = AgentSnapshot.EMPTY
+        var cappedWorktrees: Int = 0
+    }
+
+    /** Active hosts currently feeding snapshots, keyed by [HostState.hostKey]. */
+    private val hosts = LinkedHashMap<String, HostState>()
+    /** Last raw snapshot of every Workbench bridge, keyed by source id (owners and backups). */
     private val sourceSnapshots = LinkedHashMap<String, AgentSnapshot>()
-    private var owner: String? = null
+    /** Pre-snapshot status per hostKey (AwaitingPairing or Degraded before first snapshot). */
+    private val preSnapshotLink = HashMap<String, LiveLinkState>()
     /** Whether each source's bridge still vouches for its last snapshot; see [checkLink]. */
     private val linkHealth = LinkHealth()
-    /** Workspaces the owner's last snapshot left out at the agent cap (logged when it changes). */
-    private var cappedWorktrees = 0
 
-    /** What [publish] last received, before agents cleared here were hidden. */
+    /** What is currently on show before locally-cleared agents were hidden. */
     private var unfiltered: AgentSnapshot = AgentSnapshot.EMPTY
-    /**
-     * Live agents cleared here, as they looked then. Each is hidden at once, but its command goes
-     * to Orca only when its undo window ends; it then stays hidden until Orca confirms the clear
-     * (the agent leaves its list), the agent changes (a new turn), or the confirmation wait ends.
-     */
-    private val pendingClears = ClearQueue()
+    /** Monotonic clear sequence per scoped agent id, so the undo prompt offers the newest clear across hosts. */
+    private val clearSeq = HashMap<String, Long>()
+    /** Raw pane key saved for each queued clear, so commitDue can emit commands even if the agent changed. */
+    private val clearPaneKeys = HashMap<String, String>()
+    private var nextClearSeq = 0L
     /** Sample agents cleared in preview mode: undoable the same way, then hidden until their scripted status changes. */
     private val demoCleared = ClearQueue(confirmMillis = null, newTurnCancels = false)
     /** Wakes the hub when the next undo window or confirmation wait ends. */
@@ -193,8 +228,10 @@ object AgentHub {
     private val workbenches = LinkedHashMap<String, WorkbenchPresence>()
     /** Workbench ids, most recently focused last. */
     private val focusOrder = ArrayList<String>()
-    /** Origin of the Orca Web behind each bridge source id, so "open" reaches the owner's server. */
+    /** Origin of the Orca Web behind each bridge source id. */
     private val sourceOrigins = HashMap<String, String>()
+    /** Display label per origin (custom name or host:port fallback). */
+    private val hostLabels = HashMap<String, String>()
 
     init {
         startClock()
@@ -211,64 +248,76 @@ object AgentHub {
         }
     }
 
-    /**
-     * Advances the ladder on show, and behind a preview the live one too: as if it were on show,
-     * except that no live agent counts as seen in an orbit that shows samples. A request or a
-     * reminder it comes to ends the preview ([interruptPreview]); the samples' ladder ends with it.
-     */
     private fun tickLadders() {
         val now = env.wallMillis()
         val quiet = quietMode.value
         val inView = orbitInView && orbitWindows.value > 0
         if (demoEnabled.value) {
-            val behind = liveLadder.policy.tick(now, quiet, orbitInView = false)
-            if (!interruptPreview(behind)) dispatch(sampleLadder.policy.tick(now, quiet, inView))
+            val behind = livePolicy.tick(now, quiet, orbitInView = false)
+            if (!interruptPreview(behind)) dispatch(samplePolicy.tick(now, quiet, inView))
         } else {
-            dispatch(liveLadder.policy.tick(now, quiet, inView))
+            dispatch(livePolicy.tick(now, quiet, inView))
         }
         refreshAttention()
     }
 
     /** A message from the bridge of one Workbench WebView ([sourceId] is unique per WebView). */
     fun onBridgeMessage(sourceId: String, raw: String) {
-        val mine = owner == null || owner == sourceId
+        val hostKey = hostKeyOf(sourceId)
+        val existingHost = hosts[hostKey]
+        val ownsHost = existingHost == null || existingHost.owner == sourceId
         val now = env.monotonicMillis()
         when (val message = BridgeProtocol.parse(raw, env.wallMillis())) {
             null -> env.log.w(TAG, "Ignored an unrecognized bridge message")
-            BridgeMessage.Hello -> if (mine && linkState.value !is LiveLinkState.Live) linkState.value = LiveLinkState.AwaitingPairing
-            // A read with nothing new: the source's last snapshot is still current.
+            is BridgeMessage.AddHost -> Unit // Handled by the Workbench window with user confirmation.
+            BridgeMessage.Hello -> {
+                if (existingHost == null) {
+                    preSnapshotLink[hostKey] = LiveLinkState.AwaitingPairing
+                    if (hosts.isEmpty() && linkState.value !is LiveLinkState.Live) {
+                        linkState.value = LiveLinkState.AwaitingPairing
+                    }
+                    refreshHostStatuses(now)
+                }
+            }
             BridgeMessage.Heartbeat -> if (sourceId in sourceSnapshots) {
                 linkHealth.onAlive(sourceId, now)
-                if (owner == sourceId) checkLink(now)
+                if (existingHost?.owner == sourceId) checkLink(now)
             }
             is BridgeMessage.Failure -> {
                 if (sourceId in sourceSnapshots) linkHealth.onFailure(sourceId, message.code)
-                if (mine) {
+                if (ownsHost) {
                     // The error code only: the page's error text never reaches the log.
                     env.log.w(TAG, "Bridge error: ${message.code}")
-                    linkState.value = LiveLinkState.Degraded(message.code)
+                    if (existingHost == null) {
+                        preSnapshotLink[hostKey] = LiveLinkState.Degraded(message.code)
+                        if (hosts.isEmpty()) linkState.value = LiveLinkState.Degraded(message.code)
+                        refreshHostStatuses(now)
+                    } else {
+                        checkLink(now)
+                    }
                 }
             }
-            is BridgeMessage.Command -> if (mine) {
+            is BridgeMessage.Command -> if (existingHost?.owner == sourceId) {
                 env.log.i(TAG, "Command ${message.method}: " + if (message.ok) "ok" else "failed (${message.code ?: "no code"})")
-                if (!message.ok && message.method == "agentActivity.clear" && pendingClears.forgetCommitted()) {
-                    // Orca refused: show the agents sent to it again (clears still in their undo window stay).
-                    if (!demoEnabled.value) publish(liveSnapshot.value)
+                if (!message.ok && message.method == "agentActivity.clear" && existingHost.pendingClears.forgetCommitted()) {
+                    pruneClearMetadata()
+                    if (!demoEnabled.value) republishLiveWithoutNews()
                 }
             }
             is BridgeMessage.Snapshot -> {
                 sourceSnapshots[sourceId] = message.snapshot
                 linkHealth.onAlive(sourceId, now)
-                when (owner) {
-                    null -> adopt(sourceId)
-                    sourceId -> applyLive(message.snapshot)
+                when {
+                    existingHost == null -> adoptHost(hostKey, sourceId)
+                    existingHost.owner == sourceId -> applyHostSnapshot(existingHost, message.snapshot, now)
                     else -> Unit
                 }
-                if (owner == sourceId && message.cappedWorktrees != cappedWorktrees) {
-                    cappedWorktrees = message.cappedWorktrees
+                val host = hosts[hostKey]
+                if (host != null && host.owner == sourceId && message.cappedWorktrees != host.cappedWorktrees) {
+                    host.cappedWorktrees = message.cappedWorktrees
                     // Counts only. Those workspaces show in the "not loaded" count.
-                    if (cappedWorktrees > 0) {
-                        env.log.w(TAG, "Agent cap reached: ${message.snapshot.agents.size} agents shown, $cappedWorktrees workspaces left out")
+                    if (host.cappedWorktrees > 0) {
+                        env.log.w(TAG, "Agent cap reached: ${message.snapshot.agents.size} agents shown, ${host.cappedWorktrees} workspaces left out")
                     }
                 }
             }
@@ -276,86 +325,236 @@ object AgentHub {
     }
 
     /**
-     * Keeps the owner's link state honest, by the rules in [LinkHealth]: degraded while its bridge
-     * reports errors or has been silent too long, live again once it reads successfully. Runs on
-     * the 1 s clock and whenever the owner's bridge speaks.
+     * Keeps global and per-host link states honest by the rules in [LinkHealth]: degraded while any
+     * live host's bridge reports errors or has been silent too long, live again once all live hosts
+     * read successfully.
      */
     private fun checkLink(now: Long = env.monotonicMillis()) {
         linkHealth.retain(sourceSnapshots.keys)
-        val source = owner ?: return
-        val current = linkState.value
-        // Offline and "waiting for pairing" say nothing about the freshness of a snapshot.
-        if (current !is LiveLinkState.Live && current !is LiveLinkState.Degraded) return
-        val next = when (val verdict = linkHealth.verdict(source, now)) {
-            LinkHealth.Verdict.Live -> LiveLinkState.Live(liveSnapshot.value.agents.size)
-            is LinkHealth.Verdict.Failed -> LiveLinkState.Degraded(verdict.code)
-            LinkHealth.Verdict.Stale -> LiveLinkState.Degraded(LinkHealth.STALE)
+        if (hosts.isNotEmpty()) {
+            val verdicts = hosts.values.associateWith { linkHealth.verdict(it.owner, now) }
+            val failed = verdicts.values.filterIsInstance<LinkHealth.Verdict.Failed>().firstOrNull()
+            val stale = verdicts.values.any { it == LinkHealth.Verdict.Stale }
+            val next = when {
+                failed != null -> LiveLinkState.Degraded(failed.code)
+                stale -> LiveLinkState.Degraded(LinkHealth.STALE)
+                else -> LiveLinkState.Live(liveSnapshot.value.agents.size)
+            }
+            val current = linkState.value
+            if (next != current) {
+                if (next is LiveLinkState.Live && current is LiveLinkState.Degraded) {
+                    env.log.i(TAG, "Link live again")
+                } else if (next is LiveLinkState.Degraded && current is LiveLinkState.Live) {
+                    env.log.w(TAG, "Link degraded: ${next.message}")
+                }
+                linkState.value = next
+            }
         }
-        if (next == current) return
-        if (next is LiveLinkState.Live) {
-            env.log.i(TAG, "Link live again")
-        } else if (current is LiveLinkState.Live) {
-            env.log.w(TAG, "Link degraded: ${(next as LiveLinkState.Degraded).message}")
+        refreshHostStatuses(now)
+    }
+
+    private fun refreshHostStatuses(now: Long = env.monotonicMillis()) {
+        val origins = LinkedHashSet<String>()
+        sourceOrigins.values.forEach { origins += it }
+        hosts.values.mapNotNull { it.origin }.forEach { origins += it }
+        if (origins.isEmpty()) {
+            if (hostStatusMap.value.isNotEmpty()) hostStatusMap.value = emptyMap()
+            return
         }
-        linkState.value = next
+        val next = LinkedHashMap<String, HostStatus>(origins.size)
+        origins.forEach { origin ->
+            val label = hostLabels[origin] ?: HostIds.labelFor(origin)
+            val host = hosts[origin]
+            if (host != null) {
+                val link = when (val verdict = linkHealth.verdict(host.owner, now)) {
+                    LinkHealth.Verdict.Live -> LiveLinkState.Live(host.rawSnapshot.agents.size)
+                    is LinkHealth.Verdict.Failed -> LiveLinkState.Degraded(verdict.code)
+                    LinkHealth.Verdict.Stale -> LiveLinkState.Degraded(LinkHealth.STALE)
+                }
+                val scoped = scopeSnapshot(host, host.rawSnapshot)
+                val hidden = host.pendingClears.hidden
+                val visible = if (hidden.isEmpty()) scoped.agents else scoped.agents.filter { it.id !in hidden }
+                next[origin] = HostStatus(
+                    origin = origin,
+                    label = label,
+                    link = link,
+                    agentCount = visible.size,
+                    needsYouCount = visible.count { it.status.needsYou },
+                )
+            } else {
+                next[origin] = HostStatus(
+                    origin = origin,
+                    label = label,
+                    link = preSnapshotLink[origin] ?: LiveLinkState.AwaitingPairing,
+                    agentCount = 0,
+                    needsYouCount = 0,
+                )
+            }
+        }
+        if (next != hostStatusMap.value) hostStatusMap.value = next
     }
 
     /** A Workbench WebView stopped feeding status (closed, switched server, crashed or failed). */
     fun releaseSource(sourceId: String) {
+        val hostKey = hostKeyOf(sourceId)
         sourceSnapshots.remove(sourceId)
-        if (owner != sourceId) return
-        owner = null
-        val next = sourceSnapshots.keys.firstOrNull()
-        if (next != null) {
-            adopt(next)
-        } else {
-            // Nothing live any more: say so instead of showing the last server's agents as live.
-            // The live ladder goes too; a preview on show carries on with its own.
-            liveLadder.reset()
-            pendingClears.clear()
+        val host = hosts[hostKey]
+        if (host == null) {
+            // No snapshot had arrived for this host yet; clear its pre-snapshot status if no other source holds it.
+            val hasOtherForHost = sourceOrigins.entries.any { (id, origin) -> id != sourceId && origin == hostKey }
+            if (!hasOtherForHost && preSnapshotLink.remove(hostKey) != null && hosts.isEmpty() && preSnapshotLink.isEmpty()) {
+                linkState.value = LiveLinkState.Offline
+            }
+            refreshHostStatuses()
+            return
+        }
+        if (host.owner != sourceId) return
+
+        // Fail over to another open WebView for the SAME host if one already has a snapshot.
+        val replacement = sourceSnapshots.keys.firstOrNull { hostKeyOf(it) == hostKey }
+        if (replacement != null) {
+            hosts.remove(hostKey)
+            pruneClearMetadata()
+            adoptHost(hostKey, replacement)
+            return
+        }
+
+        // This host is gone.
+        hosts.remove(hostKey)
+        preSnapshotLink.remove(hostKey)
+        pruneClearMetadata()
+        if (hosts.isEmpty()) {
+            // Nothing live any more: say so instead of showing stale agents as live.
+            // A preview on show carries on with its own ladder.
+            livePolicy.reset()
             liveSnapshot.value = AgentSnapshot.EMPTY
             linkState.value = LiveLinkState.Offline
-            if (!demoEnabled.value) publish(AgentSnapshot.EMPTY)
+            if (!demoEnabled.value) {
+                unfiltered = AgentSnapshot.EMPTY
+                shownSnapshot.value = AgentSnapshot.EMPTY
+                refreshAttention()
+                refreshUndo()
+            }
+            refreshHostStatuses()
+        } else {
+            // Other remote hosts remain live: keep their ladders and pending clears untouched.
+            republishLiveWithoutNews()
+            checkLink()
         }
+        scheduleClearCheck()
     }
 
-    /** A new owner (possibly another server): its first snapshot is a baseline, not news. */
-    private fun adopt(sourceId: String) {
-        owner = sourceId
-        liveLadder.reset()
-        pendingClears.clear()
-        // Live data takes over from a preview (say one started on the connect page before
-        // pairing): sample agents must never stand in for the real ones. The user can still turn
-        // them on again from the Agent Orbit's toolbar.
+    /**
+     * Adopts [sourceId] as the owner of [hostKey]. Its first snapshot is always a baseline for
+     * that host, so connecting a new host (or failing over to another window) never replays old
+     * alerts and never disturbs other already-connected hosts.
+     */
+    private fun adoptHost(hostKey: String, sourceId: String) {
+        val origin = hostKey.takeIf { it.isNotEmpty() }
+        val host = HostState(hostKey = hostKey, origin = origin, owner = sourceId)
+        hosts[hostKey] = host
+        preSnapshotLink.remove(hostKey)
+        if (hosts.size == 1) {
+            // First live host (or failover of the sole host): start its escalation policy clean.
+            livePolicy.reset()
+        }
+        // Live data takes over from a preview: sample agents must never stand in for real ones.
         if (demoEnabled.value) {
             stopDemo()
             env.log.i(TAG, "Sample agents off: live data took over")
         }
-        applyLive(sourceSnapshots.getValue(sourceId))
-        // Its snapshot may be old: its bridge may have failed or gone silent since (LinkHealth).
+        applyHostSnapshot(host, sourceSnapshots.getValue(sourceId), env.monotonicMillis())
+        // Its snapshot may be old (e.g. a backup source taking over): check its own health at once.
         checkLink()
     }
 
-    private fun applyLive(snapshot: AgentSnapshot) {
-        liveSnapshot.value = snapshot
-        linkState.value = LiveLinkState.Live(snapshot.agents.size)
+    private fun applyHostSnapshot(host: HostState, raw: AgentSnapshot, monotonicNow: Long) {
+        host.rawSnapshot = raw
+        val wallNow = env.wallMillis()
+        val scoped = scopeSnapshot(host, raw)
+        val events = host.tracker.observe(scoped, wallNow)
+        val (full, visible) = buildAggregatedLiveSnapshot()
+        liveSnapshot.value = full
         if (demoEnabled.value) {
-            // Behind a preview the live ladder follows on, out of sight; a request ends the preview.
-            interruptPreview(liveLadder.observe(snapshot, hideCleared(snapshot), env.wallMillis(), quietMode.value))
+            // Behind a preview the live policy follows every host out of sight; a request ends preview.
+            val actions = livePolicy.onSnapshot(visible, events, wallNow, quietMode.value)
+            interruptPreview(actions, visibleSnapshot = visible, fullSnapshot = full)
         } else {
-            publish(snapshot)
+            unfiltered = full
+            shownSnapshot.value = visible
+            dispatch(livePolicy.onSnapshot(visible, events, wallNow, quietMode.value))
+            refreshAttention()
+            refreshUndo()
+        }
+        checkLink(monotonicNow)
+    }
+
+    private fun republishLiveWithoutNews() {
+        val (full, visible) = buildAggregatedLiveSnapshot()
+        liveSnapshot.value = full
+        livePolicy.onSnapshot(visible, emptyList(), env.wallMillis(), quietMode.value)
+        if (!demoEnabled.value) {
+            unfiltered = full
+            shownSnapshot.value = visible
+            refreshAttention()
+            refreshUndo()
         }
     }
 
+    private fun buildAggregatedLiveSnapshot(): Pair<AgentSnapshot, AgentSnapshot> {
+        if (hosts.isEmpty()) return AgentSnapshot.EMPTY to AgentSnapshot.EMPTY
+        val allUnfiltered = ArrayList<AgentSummary>()
+        val allVisible = ArrayList<AgentSummary>()
+        var totalUnloaded = 0
+        var latestPublishedAt = 0L
+        val clearNow = clearClock()
+        hosts.values.forEach { host ->
+            val scoped = scopeSnapshot(host, host.rawSnapshot)
+            allUnfiltered += scoped.agents
+            totalUnloaded += scoped.unloadedWorktrees
+            if (scoped.publishedAt > latestPublishedAt) latestPublishedAt = scoped.publishedAt
+            val cancelled = host.pendingClears.reconcile(scoped.agents, clearNow)
+            if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+            val hidden = host.pendingClears.hidden
+            allVisible += if (hidden.isEmpty()) scoped.agents else scoped.agents.filter { it.id !in hidden }
+        }
+        pruneClearMetadata()
+        val hostCount = hosts.size
+        val full = AgentSnapshot(allUnfiltered, SnapshotSource.LIVE, latestPublishedAt, totalUnloaded, hostCount)
+        val visible = AgentSnapshot(allVisible, SnapshotSource.LIVE, latestPublishedAt, totalUnloaded, hostCount)
+        return full to visible
+    }
+
+    private fun scopeSnapshot(host: HostState, raw: AgentSnapshot): AgentSnapshot {
+        val origin = host.origin ?: return raw
+        val label = hostLabels[origin] ?: HostIds.labelFor(origin)
+        return raw.copy(
+            agents = raw.agents.map { agent ->
+                agent.copy(
+                    id = HostIds.scope(origin, agent.paneKey),
+                    childOf = agent.childOf?.let { HostIds.scope(origin, it) },
+                    hostOrigin = origin,
+                    hostLabel = label,
+                )
+            },
+        )
+    }
+
     /** A Workbench (re)loaded Orca Web: until the bridge speaks, the runtime is unknown. */
-    fun onWorkbenchLoaded() {
-        if (linkState.value is LiveLinkState.Offline) linkState.value = LiveLinkState.AwaitingPairing
+    fun onWorkbenchLoaded(origin: String? = null) {
+        if (origin != null && origin !in hosts && origin !in preSnapshotLink) {
+            preSnapshotLink[origin] = LiveLinkState.AwaitingPairing
+            refreshHostStatuses()
+        }
+        if (hosts.isEmpty() && linkState.value is LiveLinkState.Offline) {
+            linkState.value = LiveLinkState.AwaitingPairing
+        }
     }
 
     /**
-     * Sample agents on or off, as the user chose. A live source that takes over later ends the
-     * preview ([adopt]), and so does a live agent that needs the user ([interruptPreview]);
-     * otherwise it stays on until the user turns it off.
+     * Sample agents on or off, as the user chose. A live host taking over later ends the preview
+     * ([adoptHost]), and so does a live agent that needs the user ([interruptPreview]); otherwise
+     * it stays on until the user turns it off.
      */
     fun setDemo(enabled: Boolean) {
         if (demoEnabled.value == enabled) return
@@ -364,57 +563,75 @@ object AgentHub {
 
     private fun startDemo() {
         demoEnabled.value = true
-        // A new preview starts with every sample agent (some never change status by themselves),
-        // and with an empty ladder of its own: its first sample snapshot is a baseline.
         demoCleared.clear()
         demoJob?.cancel()
         val started = env.monotonicMillis()
-        // Sample times count from here: a wall clock read at every tick drifts against the
-        // monotonic one that paces the script, and would move a waiting sample's state clock.
+        // Sample times count from here: wall-clock drift must not move a waiting sample's state clock.
         val startedAt = env.wallMillis()
         demoJob = scope.launch {
             while (isActive) {
                 val elapsed = (env.monotonicMillis() - started) / 1000
-                publish(DemoAgents.snapshotAt(elapsed, startedAt))
+                publishDemo(DemoAgents.snapshotAt(elapsed, startedAt))
                 delay(1000)
             }
         }
     }
 
-    /** Stops the sample feed and forgets its ladder; the caller shows what to show instead. */
+    private fun publishDemo(snapshot: AgentSnapshot) {
+        unfiltered = snapshot
+        val cancelled = demoCleared.reconcile(snapshot.agents, clearClock())
+        if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+        val hidden = demoCleared.hidden
+        val visible = if (hidden.isEmpty()) snapshot else snapshot.copy(agents = snapshot.agents.filter { it.id !in hidden })
+        shownSnapshot.value = visible
+        dispatch(samplePolicy.onSnapshot(visible, sampleTracker.observe(snapshot, env.wallMillis()), env.wallMillis(), quietMode.value))
+        refreshAttention()
+        refreshUndo()
+    }
+
     private fun stopDemo() {
         demoEnabled.value = false
-        sampleLadder.reset()
+        sampleTracker.reset()
+        samplePolicy.reset()
         demoCleared.clear()
         demoJob?.cancel()
         demoJob = null
     }
 
     /**
-     * Ends a preview: the live agents show again, with the attention the live ladder kept for them
-     * behind it (level, request time, handled, snoozed). What they did meanwhile is no news now.
+     * Ends a preview: all live hosts show again with the attention the live policy kept behind it
+     * (level, request time, handled, snoozed). What they did meanwhile is no news now.
      */
-    private fun endPreview() {
+    private fun endPreview(visibleSnapshot: AgentSnapshot? = null, fullSnapshot: AgentSnapshot? = null) {
         stopDemo()
-        show(liveSnapshot.value)
+        val (full, visible) = if (fullSnapshot != null && visibleSnapshot != null) {
+            fullSnapshot to visibleSnapshot
+        } else {
+            buildAggregatedLiveSnapshot()
+        }
+        unfiltered = full
+        shownSnapshot.value = visible
         refreshAttention()
+        refreshUndo()
     }
 
     /**
-     * What the live ladder asked for behind a preview. Samples must never hide a real agent that
+     * What the live policy asked for behind a preview. Samples must never hide a real agent that
      * needs the user: a request or a reminder ([PreviewInterruption]) ends the preview, then goes
-     * out as if there had been no preview. Anything else (finishes and failures) is dropped; the
-     * live agents show it, without a cue, once the preview ends. Returns whether it ended.
+     * out as if there had been no preview. Returns whether it ended.
      */
-    private fun interruptPreview(actions: List<AttentionAction>): Boolean {
+    private fun interruptPreview(
+        actions: List<AttentionAction>,
+        visibleSnapshot: AgentSnapshot? = null,
+        fullSnapshot: AgentSnapshot? = null,
+    ): Boolean {
         val interruption = PreviewInterruption.of(actions) ?: return false
-        // The reason and counts only.
         env.log.i(
             TAG,
             "Sample agents off: live agents need you " +
                 "(requests x${interruption.requests}, reminders x${interruption.reminders})",
         )
-        endPreview()
+        endPreview(visibleSnapshot, fullSnapshot)
         dispatch(actions)
         return true
     }
@@ -455,13 +672,30 @@ object AgentHub {
      * A Workbench WebView ([sourceId], as passed to [onBridgeMessage]) shows Orca Web from
      * [origin]. Register it before the page loads; [unregisterSource] once the WebView is gone.
      */
-    fun registerSource(sourceId: String, origin: String) {
+    fun registerSource(sourceId: String, origin: String, label: String? = null) {
         sourceOrigins[sourceId] = origin
+        val cleaned = label?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned != null) hostLabels[origin] = cleaned
+        refreshHostStatuses()
+    }
+
+    /** Updates the display label shown for [origin] across the spatial UI. */
+    fun updateHostLabel(origin: String, label: String?) {
+        val cleaned = label?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned != null) hostLabels[origin] = cleaned else hostLabels.remove(origin)
+        if (origin in hosts) {
+            republishLiveWithoutNews()
+        }
+        refreshHostStatuses()
     }
 
     /** The WebView behind [sourceId] was destroyed (call [releaseSource] too). */
     fun unregisterSource(sourceId: String) {
-        sourceOrigins.remove(sourceId)
+        val origin = sourceOrigins.remove(sourceId)
+        if (origin != null && origin !in hosts && sourceOrigins.values.none { it == origin }) {
+            preSnapshotLink.remove(origin)
+        }
+        refreshHostStatuses()
     }
 
     /** The Workbench the user most likely looks at: focused and in view, then in view, then recent. */
@@ -477,25 +711,26 @@ object AgentHub {
             sighted = presence.sighted,
             focused = presence.focused,
             focusRank = focusOrder.indexOf(id),
+            openOrigins = presence.openOrigins,
         )
     }
 
     /** The user acted on this agent here (selected or opened it): stop asking. */
     fun acknowledge(agentId: String) {
-        if (shownLadder().policy.acknowledge(agentId)) refreshAttention()
+        if (shownPolicy().acknowledge(agentId)) refreshAttention()
     }
 
     /** "Remind me later" for a waiting agent. */
     fun snooze(agentId: String): Boolean {
-        val snoozed = shownLadder().policy.snooze(agentId, env.wallMillis())
+        val snoozed = shownPolicy().snooze(agentId, env.wallMillis())
         if (snoozed) refreshAttention()
         return snoozed
     }
 
     /**
-     * Opens an agent: selects its worktree in a Workbench showing the agent's server - [fromWindow]
-     * when the request came from a Workbench on that server, else the one the user most likely
-     * uses. Without live Orca Web, or when no Workbench shows that server, selects it in the orbit.
+     * Opens an agent: selects its worktree in a Workbench holding the agent's server (preferring a
+     * window currently displaying that server, else one that keeps it alive in a background tab).
+     * Without live Orca Web, or when no Workbench holds that server, selects it in the orbit.
      */
     fun open(agentId: String, fromWindow: String? = null): OpenResult {
         acknowledge(agentId)
@@ -504,10 +739,10 @@ object AgentHub {
         val agent = shown.agents.firstOrNull { it.id == agentId } ?: return OpenResult.UNKNOWN
         val worktree = agent.worktreeId
         if (shown.source == SnapshotSource.LIVE && worktree != null) {
-            // Live agents come from the owner's Orca: a window on another server cannot find them.
-            val window = WorkbenchRouting.forSource(owner?.let { sourceOrigins[it] }, fromWindow, workbenchWindows())
+            val targetOrigin = agent.hostOrigin
+            val window = WorkbenchRouting.forSource(targetOrigin, fromWindow, workbenchWindows())
             if (window != null) {
-                focusRequests.tryEmit(FocusRequest(worktree, window))
+                focusRequests.tryEmit(FocusRequest(worktree, window, hostOrigin = targetOrigin))
                 return OpenResult.FOCUSED_IN_WORKBENCH
             }
             env.log.i(TAG, "Open: no Workbench shows the agent's server, selecting it in the orbit")
@@ -518,45 +753,70 @@ object AgentHub {
 
     /** Whether an agent can be cleared from Orca's list here: finished, and live (or sample data). */
     fun canClear(agent: AgentSummary): Boolean = when (shownSnapshot.value.source) {
-        SnapshotSource.LIVE -> agent.clearable && owner != null
+        SnapshotSource.LIVE -> agent.clearable && hostFor(agent) != null
         SnapshotSource.DEMO -> agent.status in FINISHED
         SnapshotSource.NONE -> false
     }
 
     /**
-     * Clears a finished agent from Orca's Agents list, like Orca's own "Clear". It changes the
-     * user's Orca on every device, so only a gesture, button or accessibility action calls it.
-     * The orb leaves at once, but the command waits out an undo window ([undoClear]). The hub's
-     * own timer sends it, so closing the Agent Orbit meanwhile does not drop it. In preview mode
-     * the sample agent is hidden locally instead.
+     * Clears a finished agent from its host's Agents list. The orb leaves at once, but the command
+     * waits out an undo window ([undoClear]) and is then sent to that agent's owning Workbench
+     * using its raw [AgentSummary.paneKey].
      */
     fun clear(agentId: String): Boolean {
         val shown = unfiltered
         val agent = shown.agents.firstOrNull { it.id == agentId } ?: return false
         if (!canClear(agent)) return false
-        val queue = when (shown.source) {
-            SnapshotSource.LIVE -> if (owner != null) pendingClears else return false
-            SnapshotSource.DEMO -> demoCleared
-            SnapshotSource.NONE -> return false
+        return when (shown.source) {
+            SnapshotSource.LIVE -> {
+                val host = hostFor(agent) ?: return false
+                if (host.pendingClears.request(agent, clearClock())) {
+                    clearSeq[agent.id] = ++nextClearSeq
+                    clearPaneKeys[agent.id] = agent.paneKey
+                    env.log.i(TAG, "Clear requested (live), final in ${ClearQueue.UNDO_MILLIS / 1000} s unless undone")
+                    republishLiveWithoutNews()
+                    refreshHostStatuses()
+                    scheduleClearCheck()
+                }
+                true
+            }
+            SnapshotSource.DEMO -> {
+                if (demoCleared.request(agent, clearClock())) {
+                    env.log.i(TAG, "Clear requested (demo), final in ${ClearQueue.UNDO_MILLIS / 1000} s unless undone")
+                    publishDemo(shown)
+                    scheduleClearCheck()
+                }
+                true
+            }
+            SnapshotSource.NONE -> false
         }
-        if (queue.request(agent, clearClock())) {
-            env.log.i(TAG, "Clear requested (${shown.source.name.lowercase()}), final in ${ClearQueue.UNDO_MILLIS / 1000} s unless undone")
-            publish(shown)
-            scheduleClearCheck()
-        }
-        return true
     }
 
     /** Takes back a clear whose undo window is still open: the agent shows again and Orca is never told. */
     fun undoClear(agentId: String): Boolean {
         val shown = unfiltered
-        val queue = if (shown.source == SnapshotSource.DEMO) demoCleared else pendingClears
-        if (!queue.undo(agentId)) return false
-        env.log.i(TAG, "Clear undone (${shown.source.name.lowercase()})")
-        publish(shown)
+        if (shown.source == SnapshotSource.DEMO) {
+            if (!demoCleared.undo(agentId)) return false
+            env.log.i(TAG, "Clear undone (demo)")
+            publishDemo(shown)
+            scheduleClearCheck()
+            return true
+        }
+        val host = hosts.values.firstOrNull { it.pendingClears.undo(agentId) } ?: return false
+        clearSeq.remove(agentId)
+        clearPaneKeys.remove(agentId)
+        env.log.i(TAG, "Clear undone (live)")
+        republishLiveWithoutNews()
+        refreshHostStatuses()
         scheduleClearCheck()
+        // Suppress unused-variable warning cleanly while ensuring host lookup succeeded.
+        check(host.owner.isNotEmpty())
         return true
     }
+
+    private fun hostFor(agent: AgentSummary): HostState? = hosts[agent.hostOrigin ?: UNREGISTERED_HOST]
+
+    private fun hostKeyOf(sourceId: String): String = sourceOrigins[sourceId] ?: UNREGISTERED_HOST
 
     /** Clears are timed on a monotonic clock, so a wall-clock change cannot stretch an undo window. */
     private fun clearClock(): Long = env.monotonicMillis()
@@ -564,7 +824,8 @@ object AgentHub {
     private fun scheduleClearCheck() {
         clearTimer?.cancel()
         clearTimer = null
-        val next = listOfNotNull(pendingClears.nextDeadline(), demoCleared.nextDeadline()).minOrNull() ?: return
+        val deadlines = hosts.values.mapNotNull { it.pendingClears.nextDeadline() } + listOfNotNull(demoCleared.nextDeadline())
+        val next = deadlines.minOrNull() ?: return
         clearTimer = scope.launch {
             delay((next - clearClock()).coerceAtLeast(0L))
             clearTimer = null
@@ -573,98 +834,89 @@ object AgentHub {
     }
 
     /**
-     * An undo window or a confirmation wait ended: send the clears that are now final, and show
-     * again the agents whose clear Orca never confirmed.
+     * An undo window or confirmation wait ended: send final clears to each host's owning Workbench
+     * (raw pane keys only), and show again agents whose clear Orca never confirmed.
      */
     private fun onClearDeadline() {
         val now = clearClock()
-        val live = liveSnapshot.value
-        val before = pendingClears.size
-        // Catch up before sending anything: live snapshots behind a preview are tracked but not
-        // shown, and a final clear Orca has not confirmed in time is dropped on the clock alone.
-        val cancelled = pendingClears.reconcile(live.agents, now)
-        if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
-        val due = pendingClears.commitDue(now)
-        val source = owner
-        if (due.isNotEmpty() && source != null) {
-            // Pane keys only.
-            due.forEach { commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.CLEAR, listOf(it))) }
-            env.log.i(TAG, "Clear sent x${due.size}")
+        var liveChanged = false
+        hosts.values.forEach { host ->
+            val before = host.pendingClears.size
+            val scoped = scopeSnapshot(host, host.rawSnapshot)
+            val cancelled = host.pendingClears.reconcile(scoped.agents, now)
+            if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
+            val due = host.pendingClears.commitDue(now)
+            if (due.isNotEmpty()) {
+                // Raw host pane keys only, routed to this host's owning WebView.
+                due.forEach { scopedId ->
+                    val paneKey = clearPaneKeys[scopedId]
+                        ?: scoped.agents.firstOrNull { it.id == scopedId }?.paneKey
+                        ?: scopedId
+                    commandFlow.tryEmit(WorkbenchCommand(host.owner, WorkbenchCommand.Action.CLEAR, listOf(paneKey)))
+                }
+                env.log.i(TAG, "Clear sent x${due.size}")
+            }
+            if (host.pendingClears.size != before) liveChanged = true
         }
+        pruneClearMetadata()
         val kept = demoCleared.commitDue(now)
         if (kept.isNotEmpty()) env.log.i(TAG, "Sample clear final x${kept.size}")
-        if (pendingClears.size != before && !demoEnabled.value) {
-            publish(live)
+        if (liveChanged && !demoEnabled.value) {
+            republishLiveWithoutNews()
+            refreshHostStatuses()
         } else {
             refreshUndo()
         }
         scheduleClearCheck()
     }
 
+    private fun pruneClearMetadata() {
+        val stillHidden = hosts.values.flatMapTo(HashSet()) { it.pendingClears.hidden }
+        clearSeq.keys.retainAll(stillHidden)
+        clearPaneKeys.keys.retainAll(stillHidden)
+    }
+
     /** The undo prompt offers the latest clear of what is on show: sample agents in preview mode, else live ones. */
     private fun refreshUndo() {
-        val latest = (if (demoEnabled.value) demoCleared else pendingClears).latestUndoable()
+        val latest = if (demoEnabled.value) {
+            demoCleared.latestUndoable()
+        } else {
+            hosts.values
+                .mapNotNull { it.pendingClears.latestUndoable() }
+                .maxByOrNull { clearSeq[it.agentId] ?: 0L }
+        }
         if (undoState.value != latest) undoState.value = latest
     }
 
     /**
-     * The user looked at a finished agent here (selected or opened it): mark that turn read in
-     * Orca too, so the desktop stops showing it as new. Live data only.
+     * The user looked at a finished agent here (selected or opened it): mark that turn read on its
+     * host Orca too, so the desktop stops showing it as new. Live data only.
      */
     fun markRead(agentId: String) {
         val shown = shownSnapshot.value
         if (shown.source != SnapshotSource.LIVE) return
         val agent = shown.agents.firstOrNull { it.id == agentId } ?: return
         if (!agent.unread || agent.status !in FINISHED) return
-        val source = owner ?: return
-        // Up to the turn the headset showed: a newer turn that arrived meanwhile stays unread.
-        commandFlow.tryEmit(WorkbenchCommand(source, WorkbenchCommand.Action.MARK_READ, listOf(agentId), agent.stateSince))
+        val host = hostFor(agent) ?: return
+        // Raw pane key, routed to this agent's host.
+        commandFlow.tryEmit(WorkbenchCommand(host.owner, WorkbenchCommand.Action.MARK_READ, listOf(agent.paneKey), agent.stateSince))
         env.log.i(TAG, "Mark read requested")
-    }
-
-    /** Shows [snapshot] and runs it through the ladder of its feed: the sample agents' or the live one. */
-    private fun publish(snapshot: AgentSnapshot) {
-        val visible = show(snapshot)
-        val ladder = if (snapshot.source == SnapshotSource.DEMO) sampleLadder else liveLadder
-        dispatch(ladder.observe(snapshot, visible, env.wallMillis(), quietMode.value))
-        refreshAttention()
-    }
-
-    /** Puts [snapshot] on show, without the agents cleared here; returns what shows. */
-    private fun show(snapshot: AgentSnapshot): AgentSnapshot {
-        unfiltered = snapshot
-        val visible = hideCleared(snapshot)
-        shownSnapshot.value = visible
-        return visible
-    }
-
-    /**
-     * Hides agents cleared here until Orca confirms it (or, for samples, their status changes); a
-     * clear whose agent changed is dropped. Keeps the undo prompt in step with what is on show.
-     * Clears run on [clearClock], not on the wall clock of the attention ladders.
-     */
-    private fun hideCleared(snapshot: AgentSnapshot): AgentSnapshot {
-        val queue = if (snapshot.source == SnapshotSource.DEMO) demoCleared else pendingClears
-        val cancelled = queue.reconcile(snapshot.agents, clearClock())
-        if (cancelled > 0) env.log.i(TAG, "Clear cancelled x$cancelled: the agent changed or left")
-        refreshUndo()
-        val hidden = queue.hidden
-        return if (hidden.isEmpty()) snapshot else snapshot.copy(agents = snapshot.agents.filter { it.id !in hidden })
     }
 
     private fun dispatch(actions: List<AttentionAction>) {
         actions.forEach { action ->
             // Kinds and counts only: titles and ids stay out of the log.
-            env.log.i(TAG, "Attention: " + when (action) {
-                is AttentionAction.Flash -> "flash ${action.cues.values.groupingBy { it }.eachCount()}"
-                is AttentionAction.Chime -> "chime ${action.cue} x${action.count} " +
-                    (if (action.agentId == null) "from core" else "from orb") + " volume=${action.volume} reminder=${action.reminder}"
-                is AttentionAction.Nudge ->
-                    "nudge x${action.count} in ${if (preferredWorkbench(connectedOnly = false) == null) "primary" else "workbench in use"}"
-            })
+            env.log.i(
+                TAG,
+                "Attention: " + when (action) {
+                    is AttentionAction.Flash -> "flash ${action.cues.values.groupingBy { it }.eachCount()}"
+                    is AttentionAction.Chime -> "chime ${action.cue} x${action.count} " +
+                        (if (action.agentId == null) "from core" else "from orb") + " volume=${action.volume} reminder=${action.reminder}"
+                    is AttentionAction.Nudge ->
+                        "nudge x${action.count} in ${if (preferredWorkbench(connectedOnly = false) == null) "primary" else "workbench in use"}"
+                },
+            )
             if (action is AttentionAction.Nudge) {
-                // Only the ladder on show dispatches (the live one ends a preview first), so a
-                // pop-up is about sample agents exactly when they show.
                 val sample = shownSnapshot.value.source == SnapshotSource.DEMO
                 nudgeFlow.tryEmit(NudgeRequest(preferredWorkbench(connectedOnly = false), action, sample))
             } else {
@@ -674,36 +926,16 @@ object AgentHub {
     }
 
     private fun refreshAttention() {
-        val items = shownLadder().policy.items
+        val items = shownPolicy().items
         if (items != attentionItems.value) attentionItems.value = items
     }
 
-    /** The ladder of what is on show: the sample agents' in preview mode, else the live one. */
-    private fun shownLadder(): Ladder = if (demoEnabled.value) sampleLadder else liveLadder
-
-    /** One attention ladder: [AttentionTracker] finds the news in a feed, [AttentionPolicy] escalates it. */
-    private class Ladder {
-        private val tracker = AttentionTracker()
-        val policy = AttentionPolicy()
-
-        /**
-         * Runs one snapshot of the feed through the ladder. News is judged on everything the
-         * source sent ([sent]): an agent hidden for a moment (a clear in flight) is not "new" when
-         * it shows again. The ladder itself follows the agents not hidden ([visible]).
-         */
-        fun observe(sent: AgentSnapshot, visible: AgentSnapshot, now: Long, quiet: Boolean): List<AttentionAction> =
-            policy.onSnapshot(visible, tracker.observe(sent, now), now, quiet)
-
-        fun reset() {
-            tracker.reset()
-            policy.reset()
-        }
-    }
+    private fun shownPolicy(): AttentionPolicy = if (demoEnabled.value) samplePolicy else livePolicy
 
     /**
      * Unit tests only: the hub as a new process has it, running on [environment]. Cancels every
      * timer of the old environment (the 1 s clock, the sample feed, the clear timer), forgets every
-     * source, window and clear, and starts the 1 s clock again. Keep it in step with the state above.
+     * source, host, window and clear, and starts the 1 s clock again.
      */
     @VisibleForTesting
     internal fun resetForTest(environment: HubEnvironment) {
@@ -715,24 +947,29 @@ object AgentHub {
         liveSnapshot.value = AgentSnapshot.EMPTY
         shownSnapshot.value = AgentSnapshot.EMPTY
         linkState.value = LiveLinkState.Offline
+        hostStatusMap.value = emptyMap()
         demoEnabled.value = false
         quietMode.value = false
         attentionItems.value = emptyList()
         orbitWindows.value = 0
         orbitInView = false
-        liveLadder.reset()
-        sampleLadder.reset()
+        livePolicy.reset()
+        sampleTracker.reset()
+        samplePolicy.reset()
+        hosts.clear()
         sourceSnapshots.clear()
-        owner = null
+        preSnapshotLink.clear()
         linkHealth.retain(emptySet())
-        cappedWorktrees = 0
         unfiltered = AgentSnapshot.EMPTY
-        pendingClears.clear()
+        clearSeq.clear()
+        clearPaneKeys.clear()
+        nextClearSeq = 0L
         demoCleared.clear()
         undoState.value = null
         workbenches.clear()
         focusOrder.clear()
         sourceOrigins.clear()
+        hostLabels.clear()
         startClock()
     }
 }
