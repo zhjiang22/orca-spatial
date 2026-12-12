@@ -137,8 +137,11 @@ object Bridge {
 
     fun error(code: String): String = message("error").put("code", code).toString()
 
-    fun commandResult(method: String, ok: Boolean, code: String? = null): String =
-        message("command").put("method", method).put("ok", ok).apply { if (code != null) put("code", code) }.toString()
+    fun commandResult(method: String, ok: Boolean, code: String? = null, receipt: Long? = null): String =
+        message("command").put("method", method).put("ok", ok).apply {
+            if (code != null) put("code", code)
+            if (receipt != null) put("receipt", receipt)
+        }.toString()
 
     /** A snapshot listing [rows], grouped into their worktrees in order of first appearance. */
     fun snapshot(vararg rows: Row): String {

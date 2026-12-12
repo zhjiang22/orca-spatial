@@ -48,7 +48,10 @@ data class OrbStyle(
 object OrbVisuals {
     const val BASE_RADIUS_METERS = 0.028f
     /** How far above its orb's centre a floating label sits (scene meters, lowest tier). */
-    const val LABEL_RISE_METERS = BASE_RADIUS_METERS * 2.6f
+    const val LABEL_RISE_METERS = 0.094f
+    /** Selection outline, relative to the radius of the colored orb. */
+    const val OUTLINE_RADIUS_FACTOR = 1.45f
+    const val OUTLINE_SCALE = 1.12f
     /** A label centre this close to the core, as the user sees it (scene meters), sits over the core. */
     const val LABEL_CORE_HALF_WIDTH = 0.09f
     const val LABEL_CORE_HALF_HEIGHT = 0.07f

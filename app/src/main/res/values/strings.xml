@@ -11,7 +11,6 @@
     <string name="connect_field_placeholder">Browser link, access link or server address</string>
     <string name="connect_button">Connect</string>
     <string name="connect_recent_title">Recent servers</string>
-    <string name="connect_recent_open">Open</string>
     <string name="connect_recent_forget">Forget</string>
     <string name="connect_preview_title">No computer nearby?</string>
     <string name="connect_preview_button">Preview with sample agents</string>
@@ -29,7 +28,6 @@
     <string name="workbench_crashed_title">The Orca view stopped</string>
     <string name="workbench_crashed_body">The web renderer closed unexpectedly. Your agents keep running on the computer.</string>
     <string name="workbench_retry">Retry</string>
-    <string name="workbench_change_server">Change server</string>
     <string name="workbench_focus_missing">Couldn\'t find this workspace in Orca\'s sidebar</string>
     <string name="workbench_focus_missing_hint">It may be in a collapsed group or filtered out. Open it from the sidebar.</string>
     <string name="workbench_download_unsupported">This version can\'t download files yet</string>
@@ -39,12 +37,12 @@
     <string name="toolbar_new_window">New window</string>
     <string name="toolbar_reload">Reload</string>
     <string name="toolbar_servers">Remote hosts</string>
-    <string name="toolbar_needs_you">%1$d need you</string>
+    <string name="toolbar_needs_you">Waiting for you (%1$d)</string>
     <string name="toolbar_link_offline">Not connected</string>
     <string name="toolbar_link_pairing">Waiting for pairing</string>
-    <string name="toolbar_link_live">%1$d agents live</string>
+    <string name="toolbar_link_live">Online agents (%1$d)</string>
     <string name="toolbar_link_degraded">Status unavailable</string>
-    <string name="toolbar_needs_you_last">%1$d need you as of last update</string>
+    <string name="toolbar_needs_you_last">Last waiting count (%1$d)</string>
 
     <!-- Agent Orbit -->
     <string name="orbit_title">Agent Orbit</string>
@@ -56,7 +54,7 @@
     <string name="orbit_open_in_workbench">Open in Workbench</string>
     <string name="orbit_close_details">Close</string>
     <string name="orbit_select">Select</string>
-    <string name="orbit_core_summary">%1$d agents, %2$d need you</string>
+    <string name="orbit_core_summary">Agents %1$d, waiting %2$d</string>
     <string name="orbit_a11y_details">Agent details</string>
     <string name="orbit_a11y_message">Agent Orbit message</string>
     <string name="orbit_a11y_core_label">Orca core label</string>
@@ -67,9 +65,6 @@
     <string name="orbit_legend_done">Done</string>
     <string name="orbit_legend_failed">Failed</string>
     <string name="orbit_legend_quiet">Idle</string>
-    <string name="orbit_cue_needs_you">%1$s needs you</string>
-    <string name="orbit_cue_failed">%1$s failed</string>
-    <string name="orbit_cue_finished">%1$s finished</string>
     <string name="orbit_status_workspace">%1$s · %2$s</string>
 
     <!-- Agent status labels (mirror Orca's desktop list wording) -->
@@ -88,7 +83,7 @@
     <!-- Attention ladder, Needs-you rail, direct manipulation, link confirmation -->
     <string name="orbit_drop_open">Let go to open in the Workbench</string>
     <string name="orbit_drop_snooze">Let go to be reminded in 10 min</string>
-    <string name="orbit_core_line">%1$d need you · %2$d working</string>
+    <string name="orbit_core_line">Waiting %1$d · Working %2$d</string>
     <string name="orbit_snooze">Remind me in 10 min</string>
     <string name="orbit_snoozed_until">Reminds you in %1$d min</string>
     <string name="orbit_status_waited">%1$s · %2$s</string>
@@ -97,12 +92,12 @@
     <string name="waited_minutes">%1$d min</string>
     <string name="waited_hours">%1$d h</string>
     <string name="rail_title">Waiting on you</string>
-    <string name="rail_more">+%1$d more</string>
-    <string name="rail_snoozed">%1$d snoozed</string>
+    <string name="rail_more">Show more (%1$d)</string>
+    <string name="rail_snoozed">Snoozed (%1$d)</string>
     <string name="nudge_message">%1$s is waiting on you</string>
     <string name="nudge_description">Waiting %1$s</string>
     <string name="nudge_action">View</string>
-    <string name="nudge_message_many">%1$d agents are waiting on you</string>
+    <string name="nudge_message_many">Agents waiting for you (%1$d)</string>
     <string name="sample_label">Sample · %1$s</string>
     <string name="toolbar_alerts">Sound and pop-up reminders</string>
     <string name="toolbar_quiet">Quiet</string>
@@ -111,11 +106,9 @@
     <string name="link_confirm_open">Open</string>
     <string name="link_confirm_cancel">Cancel</string>
     <string name="orbit_drop_clear">Release: clear from list</string>
-    <string name="orbit_cleared">Cleared from the list: %1$s</string>
     <string name="orbit_undo">Undo</string>
     <string name="orbit_clear">Clear from list</string>
-    <string name="orbit_hidden">%1$s · %2$d more not shown</string>
-    <string name="orbit_unloaded">%1$d workspaces not loaded</string>
+    <string name="orbit_unloaded">Unloaded workspaces (%1$d)</string>
     <string name="orbit_child_of">%1$s · works for %2$s</string>
 
     <!-- Multi-host management -->
@@ -127,14 +120,13 @@
     <string name="hosts_name_placeholder">Host name (optional)</string>
     <string name="hosts_add_button">Add &amp; connect</string>
     <string name="hosts_open_in_window">New window</string>
-    <string name="hosts_switch">Switch</string>
     <string name="hosts_disconnect">Disconnect</string>
     <string name="hosts_active_badge">Current</string>
-    <string name="hosts_limit_reached">Up to %1$d hosts can stay connected in one window. Disconnect one or open a new window.</string>
+    <string name="hosts_limit_reached">This window is at its host limit (%1$d). Disconnect a host or open another window.</string>
     <string name="hosts_add_tab">Add remote host</string>
     <string name="hosts_pop_out">Open current host in new window</string>
     <string name="hosts_close_tab">Disconnect %1$s</string>
-    <string name="hosts_count_badge">%1$d hosts</string>
+    <string name="hosts_count_badge">Hosts (%1$d)</string>
     <string name="workbench_close_host">Disconnect</string>
     <string name="workbench_manage_hosts">Manage hosts</string>
     <string name="link_confirm_add_title">Add remote host?</string>

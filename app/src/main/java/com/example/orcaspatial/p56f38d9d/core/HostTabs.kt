@@ -48,6 +48,13 @@ object HostTabs {
     /** Cap on simultaneous live WebViews per Workbench window to bound headset memory. */
     const val MAX_TABS = 8
 
+    /** null means pre-tabs storage; an explicit empty session must stay disconnected. */
+    fun restore(
+        saved: List<Pair<WorkbenchTarget, String?>>?,
+        activeHomeUrl: String?,
+        legacyLast: Pair<WorkbenchTarget, String?>?,
+    ): HostTabState = initial(saved ?: listOfNotNull(legacyLast), activeHomeUrl)
+
     fun initial(targets: List<Pair<WorkbenchTarget, String?>>, activeHomeUrl: String? = null): HostTabState {
         val unique = LinkedHashMap<String, HostTab>()
         targets.forEachIndexed { index, (target, name) ->

@@ -3,14 +3,14 @@
   "packageName": "io.github.zhjiang22.orcaspatial",
   "components": [
     {
-      "contractId": "entity:0e083665430e56eb",
-      "semanticAnchor": "0e083665430e56eb",
+      "contractId": "entity:db20430dddc50fe7",
+      "semanticAnchor": "db20430dddc50fe7",
       "kind": "entity",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/orbit/OrbitScene.kt",
-        "line": 755,
-        "endLine": 755,
-        "symbol": "buildCore"
+        "line": 786,
+        "endLine": 792,
+        "symbol": "publishCoreSemantics"
       },
       "semanticId": "orbit.core",
       "label": "Orca",
@@ -20,12 +20,48 @@
       "stateSources": [
         "value"
       ],
-      "actions": [],
+      "actions": [
+        {
+          "key": "向左旋转",
+          "parameters": []
+        },
+        {
+          "key": "向右旋转",
+          "parameters": []
+        },
+        {
+          "key": "重置旋转",
+          "parameters": []
+        }
+      ],
       "binding": {
         "kind": "spatial",
         "ownerExpression": "core",
         "sdkComponentDeclaration": true,
-        "sdkActionRegistration": true
+        "sdkActionRegistration": true,
+        "dynamicActions": true,
+        "dynamicActionsDigest": "74210a60f977e0dd36b5ea6692e89bae2c2bb0a71a52292dee287a5e638990ff",
+        "actionHandlers": [
+          {
+            "key": "向左旋转",
+            "symbols": [
+              "rotateStep"
+            ]
+          },
+          {
+            "key": "向右旋转",
+            "symbols": [
+              "rotateStep"
+            ]
+          },
+          {
+            "key": "重置旋转",
+            "symbols": [
+              "resetRotation"
+            ]
+          }
+        ],
+        "note": "The zh-CN audit asserts the three localized rotation actions. Do not persist Android action numbers."
       }
     },
     {
@@ -34,8 +70,8 @@
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 468,
-        "endLine": 468,
+        "line": 595,
+        "endLine": 595,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.details",
@@ -59,8 +95,8 @@
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 478,
-        "endLine": 478,
+        "line": 605,
+        "endLine": 605,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.message",
@@ -84,8 +120,8 @@
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 487,
-        "endLine": 487,
+        "line": 625,
+        "endLine": 625,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.core.label",
@@ -104,13 +140,13 @@
       }
     },
     {
-      "contractId": "entity:835832b5ff8d638d",
-      "semanticAnchor": "835832b5ff8d638d",
+      "contractId": "entity:3b4fc34bbdf13472",
+      "semanticAnchor": "3b4fc34bbdf13472",
       "kind": "entity",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/orbit/OrbitScene.kt",
-        "line": 962,
-        "endLine": 980,
+        "line": 1046,
+        "endLine": 1069,
         "symbol": "publishOrbSemantics"
       },
       "semanticId": "orbit.agent.demo_docs-sweep",
@@ -120,24 +156,48 @@
       "stateSources": [
         "value"
       ],
-      "actions": [],
+      "actions": [
+        {
+          "key": "click",
+          "parameters": []
+        },
+        {
+          "key": "从列表清除",
+          "parameters": []
+        }
+      ],
       "binding": {
         "kind": "spatial",
         "ownerExpression": "core",
         "sdkComponentDeclaration": true,
         "sdkActionRegistration": true,
         "dynamicActions": true,
-        "note": "One owner per Orca agent: semanticId = orbit.agent.<pane key>; the sample-agents scenario publishes orbit.agent.demo_docs-sweep deterministically. Actions (click = select, custom 'Open in Workbench', and 'Remind me in 10 min' while the agent waits on the user, 'Clear from list' for a finished agent Orca can clear) are registered per instance at runtime and verified by runtime-audit."
+        "dynamicActionsDigest": "25976284cc310bcdf6c3540e43f1fc65c495962a1c19407167f57193ecd63b9e",
+        "actionHandlers": [
+          {
+            "key": "click",
+            "symbols": [
+              "publishOrbSemantics"
+            ]
+          },
+          {
+            "key": "从列表清除",
+            "symbols": [
+              "onClearAgent"
+            ]
+          }
+        ],
+        "note": "The sample docs agent supports select and clear. Live owners use a process-keyed opaque identifier, with actions derived from the current turn."
       }
     },
     {
-      "contractId": "attachment:bbd81919453e4d83",
-      "semanticAnchor": "bbd81919453e4d83",
+      "contractId": "attachment:79c7c35ed890db23",
+      "semanticAnchor": "79c7c35ed890db23",
       "kind": "attachment",
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 459,
-        "endLine": 459,
+        "line": 585,
+        "endLine": 585,
         "symbol": "syncScene"
       },
       "semanticId": "orbit.agent.demo_docs-sweep.label",
@@ -153,7 +213,32 @@
         "ownerExpression": "label",
         "sdkComponentDeclaration": true,
         "sdkActionRegistration": true,
-        "note": "Label owner of the selected / needs-you / failed agent orb: orbit.agent.<pane key>.label."
+        "note": "The selected sample docs agent publishes this label. Live labels use the same opaque identifier as their owning orb."
+      }
+    },
+    {
+      "kind": "attachment",
+      "semanticId": "orbit.sheet",
+      "runtimeSelector": {
+        "semanticId": "orbit.sheet"
+      },
+      "stateSources": [
+        "value"
+      ],
+      "actions": [],
+      "contractId": "attachment:2d611182cd3d5eae",
+      "semanticAnchor": "2d611182cd3d5eae",
+      "source": {
+        "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
+        "line": 616,
+        "endLine": 616,
+        "symbol": "syncScene"
+      },
+      "binding": {
+        "kind": "spatial",
+        "ownerExpression": "sheet",
+        "sdkComponentDeclaration": true,
+        "sdkActionRegistration": true
       }
     }
   ],
@@ -161,22 +246,22 @@
     {
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/orbit/OrbitScene.kt",
-        "line": 962,
-        "endLine": 980,
+        "line": 1046,
+        "endLine": 1069,
         "symbol": "publishOrbSemantics"
       },
-      "candidateId": "entity:835832b5ff8d638d",
+      "candidateId": "entity:3b4fc34bbdf13472",
       "code": "UNRESOLVED_CANDIDATE",
       "message": "setAccessibilityActions semanticId must be a literal or a file-local const string."
     },
     {
       "source": {
         "file": "app/src/main/java/com/example/orcaspatial/p56f38d9d/ui/AgentOrbitWindow.kt",
-        "line": 459,
-        "endLine": 459,
+        "line": 585,
+        "endLine": 585,
         "symbol": "syncScene"
       },
-      "candidateId": "attachment:bbd81919453e4d83",
+      "candidateId": "attachment:79c7c35ed890db23",
       "code": "UNRESOLVED_CANDIDATE",
       "message": "setAccessibilityActions semanticId must be a literal or a file-local const string."
     }

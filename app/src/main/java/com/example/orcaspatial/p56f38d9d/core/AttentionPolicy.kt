@@ -86,13 +86,25 @@ sealed interface AttentionAction {
         val count: Int,
         val volume: Float,
         val reminder: Boolean,
+        /** Exact agents approved for this sound; a merged cue must never recruit historical waits. */
+        val members: Set<String> = setOfNotNull(agentId),
     ) : AttentionAction
 
     /**
      * A one-off reminder in the Workbench the user is looking at. It stands for [count] agents and
      * names the one that has waited longest: [agentId], [title] and [since] are that agent's.
      */
-    data class Nudge(val agentId: String, val title: String, val since: Long, val count: Int = 1) : AttentionAction
+    data class Nudge(
+        val agentId: String,
+        val title: String,
+        val since: Long,
+        val count: Int = 1,
+        /** Exact requests included in this pop-up: agent id to the waiting round's since. */
+        val requests: Map<String, Long> = mapOf(agentId to since),
+    ) : AttentionAction {
+        // Request identities and titles must never leak through diagnostic interpolation.
+        override fun toString(): String = "Nudge(count=$count)"
+    }
 }
 
 /**
@@ -121,6 +133,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
         var reminders = 0
         var lastReminderAt = 0L
         var nudged = false
+        var visibleSince: Long? = null
 
         /** Still asking, not looked at and not muted: pop-ups and reminder chimes apply to it. */
         val pesters: Boolean
@@ -129,7 +142,6 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
 
     private val entries = LinkedHashMap<String, Entry>()
     private var lastChimeAt: Long? = null
-    private var orbitInViewSince: Long? = null
 
     /** Waiting agents: still-asking ones first, longest waiting first; snoozed ones last. */
     val items: List<AttentionItem>
@@ -143,7 +155,6 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
     fun reset() {
         entries.clear()
         lastChimeAt = null
-        orbitInViewSince = null
     }
 
     /**
@@ -185,7 +196,9 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                     status = agent.status,
                     workspace = agent.workspace,
                     worktreeId = agent.worktreeId,
-                    since = sinceOf(agent, now, fallback = entry.item.since),
+                    // A fast host clock may be clamped to local time at arrival. Keep that
+                    // initial value for this entire request; it is also its pop-up identity.
+                    since = entry.item.since,
                     muted = agent.muted,
                     hostOrigin = agent.hostOrigin,
                     hostLabel = agent.hostLabel,
@@ -198,9 +211,20 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
         return batch(events.associate { it.agentId to it.cue }, now, quiet, silent)
     }
 
-    /** Advances the clocks: seen detection, escalation and snooze expiry. Call about once a second. */
-    fun tick(now: Long, quiet: Boolean, orbitInView: Boolean): List<AttentionAction> {
-        orbitInViewSince = if (orbitInView) orbitInViewSince ?: now else null
+    /** Reset interrupted dwell immediately, even if an occlusion ends between two ticks. */
+    fun setVisibleAgents(ids: Set<String>, now: Long) {
+        entries.forEach { (id, entry) ->
+            entry.visibleSince = if (id in ids) entry.visibleSince ?: now else null
+        }
+    }
+
+    fun forget(ids: Set<String>) { entries.keys.removeAll(ids) }
+
+    fun tick(now: Long, quiet: Boolean, orbitInView: Boolean): List<AttentionAction> =
+        tick(now, quiet, if (orbitInView) entries.keys else emptySet())
+
+    fun tick(now: Long, quiet: Boolean, visibleAgents: Set<String>): List<AttentionAction> {
+        setVisibleAgents(visibleAgents, now)
         val askedAgain = LinkedHashMap<String, AttentionCue>()
         entries.values.forEach { entry ->
             var item = entry.item
@@ -212,7 +236,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
                 entry.nudged = false
                 askedAgain[item.agentId] = AttentionCue.NEEDS_YOU
             }
-            val inViewSince = orbitInViewSince
+            val inViewSince = entry.visibleSince
             if (!item.seen && !item.snoozed && inViewSince != null &&
                 now - max(inViewSince, entry.askedAt) >= config.seenAfterMillis
             ) {
@@ -262,7 +286,8 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
         if (merged.isEmpty()) return null
         merged.forEach { it.nudged = true }
         val first = merged.map { it.item }.minWith(compareBy<AttentionItem> { it.since }.thenBy { it.agentId })
-        return AttentionAction.Nudge(first.agentId, first.title, first.since, merged.size)
+        return AttentionAction.Nudge(first.agentId, first.title, first.since, merged.size,
+            requests = merged.associate { it.item.agentId to it.item.since })
     }
 
     /**
@@ -280,7 +305,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
         }
         lastChimeAt = now
         val single = merged.singleOrNull()?.item?.agentId
-        return AttentionAction.Chime(AttentionCue.NEEDS_YOU, single, merged.size, config.reminderVolume, reminder = true)
+        return AttentionAction.Chime(AttentionCue.NEEDS_YOU, single, merged.size, config.reminderVolume, reminder = true, members = merged.mapTo(linkedSetOf()) { it.item.agentId })
     }
 
     /** Nothing unless one of [pestering] is due now; then every one due by the end of the merge window. */
@@ -312,7 +337,7 @@ class AttentionPolicy(private val config: AttentionConfig = AttentionConfig()) {
         val top = audible.values.minBy(::priority)
         val sharing = audible.filterValues { it == top }.keys
         lastChimeAt = now
-        actions += AttentionAction.Chime(top, sharing.singleOrNull(), sharing.size, volume = 1f, reminder = false)
+        actions += AttentionAction.Chime(top, sharing.singleOrNull(), sharing.size, volume = 1f, reminder = false, members = sharing.toSet())
         return actions
     }
 

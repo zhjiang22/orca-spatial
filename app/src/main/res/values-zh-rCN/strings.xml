@@ -11,7 +11,6 @@
     <string name="connect_field_placeholder">浏览器链接、访问链接或服务器地址</string>
     <string name="connect_button">连接</string>
     <string name="connect_recent_title">最近的服务器</string>
-    <string name="connect_recent_open">打开</string>
     <string name="connect_recent_forget">移除</string>
     <string name="connect_preview_title">身边没有电脑？</string>
     <string name="connect_preview_button">用示例智能体预览</string>
@@ -29,7 +28,6 @@
     <string name="workbench_crashed_title">Orca 视图已停止</string>
     <string name="workbench_crashed_body">网页渲染进程意外退出。电脑上的智能体仍在继续运行。</string>
     <string name="workbench_retry">重试</string>
-    <string name="workbench_change_server">更换服务器</string>
     <string name="workbench_focus_missing">没能在 Orca 侧边栏中找到这个工作区</string>
     <string name="workbench_focus_missing_hint">它可能在折叠的分组里，或被筛选隐藏了。请在侧边栏中打开它。</string>
     <string name="workbench_download_unsupported">这个版本还不支持下载文件</string>
@@ -67,9 +65,6 @@
     <string name="orbit_legend_done">已完成</string>
     <string name="orbit_legend_failed">失败</string>
     <string name="orbit_legend_quiet">空闲</string>
-    <string name="orbit_cue_needs_you">%1$s 需要你</string>
-    <string name="orbit_cue_failed">%1$s 失败了</string>
-    <string name="orbit_cue_finished">%1$s 已完成</string>
     <string name="orbit_status_workspace">%1$s · %2$s</string>
 
     <!-- Agent status labels -->
@@ -111,10 +106,8 @@
     <string name="link_confirm_open">打开</string>
     <string name="link_confirm_cancel">取消</string>
     <string name="orbit_drop_clear">松手：从列表清除</string>
-    <string name="orbit_cleared">已从列表清除：%1$s</string>
     <string name="orbit_undo">撤销</string>
     <string name="orbit_clear">从列表清除</string>
-    <string name="orbit_hidden">%1$s · 另有 %2$d 个未显示</string>
     <string name="orbit_unloaded">%1$d 个工作区未加载</string>
     <string name="orbit_child_of">%1$s · 隶属于 %2$s</string>
 
@@ -127,7 +120,6 @@
     <string name="hosts_name_placeholder">主机名称（可选）</string>
     <string name="hosts_add_button">添加并连接</string>
     <string name="hosts_open_in_window">新窗口</string>
-    <string name="hosts_switch">切换</string>
     <string name="hosts_disconnect">断开</string>
     <string name="hosts_active_badge">当前</string>
     <string name="hosts_limit_reached">单个窗口最多同时连接 %1$d 台主机。请先断开不需要的主机，或在新窗口打开。</string>

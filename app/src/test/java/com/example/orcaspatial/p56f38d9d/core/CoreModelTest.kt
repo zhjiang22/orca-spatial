@@ -133,8 +133,12 @@ class OrbitLayoutTest {
         val agents = (0 until 40).map { i -> agent("x$i", AgentStatus.entries[i % AgentStatus.entries.size]) }
         val maxRadius = 0.27f
         val maxHalfHeight = 0.2f
-        val slots = OrbitLayout.plan(agents, maxRadius, maxHalfHeight)
-        assertEquals(40, slots.size)
+        val plan = OrbitLayout.layout(agents, maxRadius, maxHalfHeight, maxOrbs = Int.MAX_VALUE)
+        val slots = plan.slots
+        assertEquals(40, slots.size + plan.hidden.size)
+        assertEquals(agents.map { it.id }.toSet(), (slots.map { it.agentId } + plan.hidden).toSet())
+        assertEquals(3, slots.count { it.parked })
+        assertTrue(plan.hidden.all { id -> agents.single { it.id == id }.status.needsYou })
         var t = 0.0
         while (t < 60.0) {
             slots.forEach { slot ->

@@ -148,4 +148,38 @@ class ClearQueueTest {
         assertNull(queue.latestUndoable())
         assertNull(queue.nextDeadline())
     }
+    @Test fun reconciliationOnlyTimesOutAnUnchangedCommittedTarget() {
+        val queue = live()
+        for (id in listOf("gone", "changed", "same")) queue.request(agent(id), 0)
+        queue.commitDue(5_000)
+        val result = queue.reconcileResult(listOf(agent("changed", since = 200), agent("same")), 20_000)
+        assertEquals(ClearQueue.Reconciliation(cancelled = 0, timedOut = 1), result)
+        assertTrue(queue.hidden.isEmpty())
+        assertEquals(ClearQueue.Reconciliation(), queue.reconcileResult(emptyList(), 20_000))
+    }
+
+    @Test fun takeoverSeparatesResolvedCommittedAndUnverifiableOperations() {
+        val queue = live()
+        queue.request(agent("sent"), 0)
+        queue.request(agent("resolved"), 0)
+        queue.commitDue(5_000)
+        queue.request(agent("keep").copy(clearable = true), 6_000)
+        queue.request(agent("uncertain", since = 0).copy(clearable = true), 6_000)
+        val result = queue.retainForTakeover(listOf(agent("sent"), agent("keep").copy(clearable = true),
+            agent("uncertain", since = 0).copy(clearable = true)))
+        assertEquals(ClearQueue.Takeover(cancelled = 1, resolved = 1, committed = 1), result)
+        assertEquals(listOf("keep"), queue.commitDue(11_000))
+    }
+
+    @Test fun untrustedBackupCannotConfirmSentClearOrRetainUnsentClear() {
+        val queue = live()
+        queue.request(agent("sent"), 0)
+        queue.commitDue(5_000)
+        queue.request(agent("pending"), 6_000)
+        assertEquals(ClearQueue.Takeover(1, 0, 1), queue.retainForTakeover(emptyList(), trusted = false))
+        assertEquals(setOf("sent"), queue.hidden)
+        assertEquals(20_000L, queue.nextDeadline())
+        assertTrue(queue.commitDue(30_000).isEmpty())
+    }
+
 }

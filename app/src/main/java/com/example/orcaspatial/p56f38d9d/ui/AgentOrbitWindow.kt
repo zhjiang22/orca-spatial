@@ -1,18 +1,22 @@
 package com.example.orcaspatial.p56f38d9d.ui
 
+import android.content.res.Resources
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -23,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,7 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +54,7 @@ import com.example.orcaspatial.p56f38d9d.core.LinkStatus
 import com.example.orcaspatial.p56f38d9d.core.OrbMood
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
 import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
+import com.example.orcaspatial.p56f38d9d.core.OrbitOverview
 import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.example.orcaspatial.p56f38d9d.core.UndoableClear
@@ -59,12 +67,15 @@ import com.example.orcaspatial.p56f38d9d.orbit.OrbitScene
 import com.example.orcaspatial.p56f38d9d.orbit.OrbitSystem
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AccessibilityComponent
+import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
+import com.pico.spatial.ui.design.Icon
+import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.PicoTheme
-import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.design.windows.Toolbar
+import com.pico.spatial.ui.design.icons.PicoIcons
+import com.pico.spatial.ui.design.icons.outlined.ArrowLeft
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.content.SpatialViewAttachments
 import com.pico.spatial.ui.foundation.content.panelSize
@@ -74,6 +85,7 @@ import com.pico.spatial.ui.foundation.dsl.unregisterSystem
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
 import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.input.pointer.interactionKindExtra
 import com.pico.spatial.ui.platform.HandController
@@ -89,14 +101,13 @@ import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.ViewPoint
 import com.pico.spatial.ui.platform.VolumeViewPointListener
 import com.pico.spatial.ui.platform.toHandController
-import android.content.res.Resources
-import android.os.SystemClock
-import android.util.Log
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.min
 
 /** Default size of the Agent Orbit volume (dp; converted to meters at runtime for the scene). */
 object OrbitVolume {
@@ -106,8 +117,8 @@ object OrbitVolume {
 }
 
 private const val TAG = "OrcaOrbit"
-/** Below this scene scale the orbit shows only the core and the agents asking for the user. */
-private const val COMPACT_SCALE = 0.55f
+private const val SHEET_ID = "orbit-sheet"
+private const val SHEET_SEMANTIC_ID = "orbit.sheet"
 private const val DETAILS_ID = "orbit-details"
 private const val DETAILS_SEMANTIC_ID = "orbit.details"
 private const val MESSAGE_SEMANTIC_ID = "orbit.message"
@@ -115,7 +126,10 @@ private const val CORE_LABEL_SEMANTIC_ID = "orbit.core.label"
 private const val LABEL_SEMANTIC_SUFFIX = ".label"
 private const val MESSAGE_ID = "orbit-message"
 private const val CORE_LABEL_ID = "orbit-core-label"
-private fun labelId(agentId: String) = "orbit-label:$agentId"
+private class LabelPanel(val agent: AgentSummary) {
+    val semanticId = OrbitScene.semanticIdFor(agent.id) + LABEL_SEMANTIC_SUFFIX
+    val attachmentId = "orbit-label:$semanticId"
+}
 
 /**
  * Volumetric "Agent Orbit": every Orca agent is an orb circling the Orca core.
@@ -130,10 +144,32 @@ fun AgentOrbitWindow() {
     val demo by AgentHub.demo.collectAsState()
     val waitingList by AgentHub.attention.collectAsState()
     val undo by AgentHub.undoableClear.collectAsState()
+    val quiet by AgentHub.quiet.collectAsState()
+    val selection by AgentHub.pendingSelection.collectAsState()
     var selectedId by remember { mutableStateOf<String?>(null) }
+    var heldId by remember { mutableStateOf<String?>(null) }
+    var page by remember { mutableStateOf(OrbitPage.SKY) }
+    var fromList by remember { mutableStateOf(false) }
+    var clearFailed by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val uiScope = rememberCoroutineScope()
     var dropHint by remember { mutableStateOf<DropHint?>(null) }
     val scene = remember { OrbitScene() }
     val effects = LocalAudioEffectPlayer.current
+    scene.quiet = quiet
+    scene.currentAudioAgents = { AgentHub.snapshot.value.agents }
+    scene.currentAudioSuppressed = {
+        AgentHub.attention.value.filter { it.snoozed || it.acknowledged || it.muted }.mapTo(hashSetOf()) { it.agentId }
+    }
+    fun navigate(target: OrbitPage, restoreList: Boolean = false) {
+        if (target == OrbitPage.DIRECTORY && !restoreList) {
+            uiScope.launch { listState.scrollToItem(0) }
+        }
+        scene.cancelDrag()
+        page = target
+        selectedId = null
+        fromList = false
+    }
     /** Raw drag of the current gesture (meters, SDK axes) for the gesture log. */
     val dragTotal = remember { FloatArray(3) }
 
@@ -166,17 +202,51 @@ fun AgentOrbitWindow() {
         AgentHub.actions.collect { action ->
             when (action) {
                 is AttentionAction.Flash -> scene.flash(action.cues)
-                is AttentionAction.Chime -> scene.chime(action.cue, action.agentId, action.volume)
+                is AttentionAction.Chime -> scene.chime(
+                    action.cue, action.agentId, action.volume, AgentHub.snapshot.value.agents, action.members,
+                )
                 is AttentionAction.Nudge -> Unit
             }
         }
     }
     LaunchedEffect(scene) {
-        AgentHub.select.collect { id -> selectedId = id }
+        AgentHub.clearFailures.collectLatest {
+            if (!AgentHub.canShowOrbitNotice) return@collectLatest
+            clearFailed = true
+            try {
+                delay(5_000)
+            } finally {
+                clearFailed = false
+            }
+        }
     }
-    // Whether the user can see the orbit decides if waiting agents count as seen.
-    val sighted by LocalSpatialContainerStateManager.current.isSighted
-    LaunchedEffect(sighted) { AgentHub.setOrbitInView(sighted) }
+    // Keep a stable state holder for the separate ornament composition. Reset its value, not
+    // the state object, on source changes so the toolbar cannot write to a disposed page.
+    var renderedSource by remember { mutableStateOf(snapshot.source) }
+    // Reconcile first, then deliver the pending selection. A second effect capturing an empty
+    // first frame could otherwise overwrite the target just consumed by a newly opened window.
+    LaunchedEffect(snapshot.source, selection, snapshot.agents) {
+        if (renderedSource != snapshot.source || (page == OrbitPage.DIRECTORY && snapshot.agents.isEmpty())) {
+            navigate(OrbitPage.SKY)
+            renderedSource = snapshot.source
+        }
+        if (selectedId != null && snapshot.agents.none { it.id == selectedId }) selectedId = null
+        val id = selection ?: return@LaunchedEffect
+        if (AgentHub.pendingSelection.value == id && snapshot.agents.any { it.id == id }) {
+            navigate(OrbitPage.SKY)
+            selectedId = id
+            AgentHub.consumeSelection(id)
+        }
+    }
+    // Window signals alone cannot prove a particular request was seen. On PICO 6.3 the
+    // emulator can report all three even when the orb is just outside the camera frame.
+    val container = LocalSpatialContainerStateManager.current
+    val onstage by container.isOnstage
+    val sighted by container.isSighted
+    val focused by container.isFocused
+    LaunchedEffect(onstage, sighted, focused) {
+        AgentHub.setOrbitInView(onstage && sighted && focused)
+    }
     // Which side the user looks from: the arc and the details panel turn to that side, and drops
     // on the core are judged in the plane facing them. The SDK (6.3.4) only updates `viewpoint`
     // while at least one listener is registered, so register one even though the state carries
@@ -196,6 +266,7 @@ fun AgentOrbitWindow() {
     }
     // Waiting clocks on the labels tick at a calm pace.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(waitingList) { now = System.currentTimeMillis() }
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000)
@@ -207,23 +278,29 @@ fun AgentOrbitWindow() {
     val agents = snapshot.agents
     val waiting = remember(waitingList) { waitingList.associateBy { it.agentId } }
     val snoozedIds = remember(waitingList) { waitingList.filter { it.snoozed }.mapTo(HashSet()) { it.agentId } }
+    val overview = remember(agents, snoozedIds) { OrbitOverview.of(agents, snoozedIds) }
+    val status = linkStatus(snapshot, link, overview.asking)
     val selected = agents.firstOrNull { it.id == selectedId }
-    if (selectedId != null && selected == null) selectedId = null
     val message: String? = when {
+        clearFailed -> stringResource(R.string.orbit_clear_failed)
+        undo != null -> null
         agents.isNotEmpty() -> null
-        snapshot.source == SnapshotSource.LIVE -> stringResource(R.string.orbit_empty)
-        link is LiveLinkState.Live -> stringResource(R.string.orbit_empty)
+        status is LinkStatus.Unavailable -> stringResource(R.string.orbit_disconnected_hint)
+        status is LinkStatus.Live -> stringResource(R.string.orbit_empty)
         else -> stringResource(R.string.orbit_waiting)
     }
-    // A clear that can still be taken back rides on the message panel, with an Undo button.
-    val undoText = undo?.let { stringResource(R.string.orbit_cleared, it.title) }
-    val panelText = listOfNotNull(message, undoText).joinToString("\n").ifEmpty { null }
+    val undoText = undo?.let { stringResource(R.string.orbit_undo_pending, it.title) }
+    val sky = page == OrbitPage.SKY || page == OrbitPage.ROTATE
+    val showDetails = sky && selected != null && heldId == null
+    val notice = listOfNotNull(message, undoText).joinToString("\n").ifEmpty { null }
+    val panelText = notice.takeIf { sky && !showDetails }
     val currentSnapshot by rememberUpdatedState(snapshot)
     val currentWaiting by rememberUpdatedState(waiting)
-    val detailsSize = panelSize(540.dp, Dp.Unspecified)
+    val multiHost = snapshot.source == SnapshotSource.LIVE && snapshot.hostCount > 1
     val coreLabel = stringResource(R.string.orbit_core_label)
-    val asking = waitingList.count { !it.snoozed }
-    val working = agents.count { OrbVisuals.moodOf(it.status).let { m -> m == OrbMood.WORKING || m == OrbMood.MONITORING } }
+    val orbitTitle = stringResource(R.string.orbit_title)
+    val asking = overview.asking
+    val working = overview.working
 
     // Accessibility: localized names/values/actions for the 3D owners, bound to the same
     // business functions as taps, drags and the details panel.
@@ -233,18 +310,36 @@ fun AgentOrbitWindow() {
     val titles = remember(agents) { agents.associate { it.id to it.title } }
     scene.selectActionLabel = stringResource(R.string.orbit_select)
     scene.openActionLabel = stringResource(R.string.orbit_open_in_workbench)
+    scene.rotateLeftLabel = stringResource(R.string.orbit_rotate_left)
+    scene.rotateRightLabel = stringResource(R.string.orbit_rotate_right)
+    scene.resetRotationLabel = stringResource(R.string.orbit_reset)
+    scene.canOpenAgent = { snapshot.source == SnapshotSource.LIVE && !it.worktreeId.isNullOrBlank() }
+    scene.currentAgent = { id -> AgentHub.snapshot.value.agents.firstOrNull { it.id == id } }
+    scene.currentSnoozed = { id -> AgentHub.attention.value.any { it.agentId == id && it.snoozed } }
+    val laterLabel = stringResource(R.string.orbit_snoozed_until)
+    val selectedLabel = stringResource(R.string.orbit_selected)
+    val laterCount = if (overview.snoozed > 0) stringResource(R.string.rail_snoozed, overview.snoozed) else null
     scene.snoozeActionLabel = stringResource(R.string.orbit_snooze)
     scene.clearActionLabel = stringResource(R.string.orbit_clear)
     scene.describeAgent = { agent ->
         val status = statusLabels.getValue(agent.status)
-        val base = agent.workspace?.let { "$status · $it" } ?: status
+        val item = waiting[agent.id]
+        val base = listOfNotNull(
+            status, agent.hostLabel?.takeIf { multiHost }, agent.workspace,
+            if (item?.snoozed == true) laterLabel.format(waitingMinutesLeft(item.snoozedUntil, now)) else null,
+            selectedLabel.takeIf { agent.id == selectedId },
+        ).joinToString(" · ")
         // A worker says whose worker it is (it circles that coordinator's orb).
         val coordinator = agent.childOf?.takeIf { it != agent.id }?.let(titles::get)
         agent.title to (coordinator?.let { childOfFormat.format(base, it) } ?: base)
     }
-    scene.describeCore = { shown -> coreLabel to coreSummary.format(shown.agents.size, shown.needsYouCount) }
+    scene.describeCore = { shown ->
+        coreLabel to listOfNotNull(coreSummary.format(shown.agents.size, asking), laterCount).joinToString(" · ")
+    }
     scene.onSelectAgent = { id ->
+        if (page != OrbitPage.SKY) navigate(OrbitPage.SKY)
         selectedId = if (selectedId == id) null else id
+        fromList = false
         AgentHub.acknowledge(id)
         if (selectedId == id) AgentHub.markRead(id)
     }
@@ -252,6 +347,7 @@ fun AgentOrbitWindow() {
     scene.onSnoozeAgent = { id -> AgentHub.snooze(id) }
     scene.canClearAgent = { agent -> AgentHub.canClear(agent) }
     scene.onClearAgent = { id -> AgentHub.clear(id) }
+    scene.onHeldAgent = { heldId = it }
     scene.onDropHint = { hint ->
         if (hint != null && hint != dropHint) buzz(HandControllerHapticType.Step)
         dropHint = hint
@@ -261,46 +357,55 @@ fun AgentOrbitWindow() {
         message = stringResource(R.string.orbit_a11y_message),
         coreLabel = stringResource(R.string.orbit_a11y_core_label),
         orbLabel = stringResource(R.string.orbit_a11y_orb_label),
+        sheet = stringResource(if (page == OrbitPage.GUIDE) R.string.orbit_guide else R.string.orbit_all_title),
     )
-    val dropOpen = stringResource(R.string.orbit_drop_open)
+    val held = agents.firstOrNull { it.id == heldId }
+    val dropOpen = stringResource(if (held != null && scene.canOpenAgent(held)) R.string.orbit_drop_open else R.string.orbit_show_details)
+    val dragGuide = held?.let {
+        stringResource(when {
+            it.status.needsYou && it.id !in snoozedIds -> R.string.orbit_drop_options
+            AgentHub.canClear(it) -> R.string.orbit_drop_options_clear
+            else -> R.string.orbit_drop_options_open
+        })
+    }
     val dropSnooze = stringResource(R.string.orbit_drop_snooze)
     val dropClear = stringResource(R.string.orbit_drop_clear)
     val coreLineFormat = stringResource(R.string.orbit_core_line)
-    val hiddenFormat = stringResource(R.string.orbit_hidden)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Scene scale: the constellation is designed for a ~0.30 m half-extent. It follows the
         // volume when the user resizes it (volumes resize uniformly, so depth follows width).
         val width = if (maxWidth.value.isFinite() && maxWidth > 0.dp) maxWidth else OrbitVolume.width
         val height = if (maxHeight.value.isFinite() && maxHeight > 0.dp) maxHeight else OrbitVolume.height
+        val panelWidth = minOf(540.dp, width - 16.dp)
+        val detailsSize = panelSize(panelWidth, Dp.Unspecified)
+        val sheetSize = panelSize(minOf(550.dp, width - 16.dp), Dp.Unspecified)
         val fitScale = remember(width, height, converter) {
             val halfW = converter.dpToLength(width / 2, LengthUnit.Meters)
             val halfH = converter.dpToLength(height / 2, LengthUnit.Meters)
             val halfD = halfW * (OrbitVolume.depth / OrbitVolume.width)
-            min(min(halfW / 0.30f, halfD / 0.30f), halfH / 0.25f).coerceIn(0.2f, 3f)
+            min(min(halfW / 0.30f, halfD / 0.30f), halfH / OrbitLayout.HALF_HEIGHT).coerceIn(0.2f, 3f)
         }
         // Too small to read a constellation: only the core and the agents asking for the user.
-        val compact = fitScale < COMPACT_SCALE
+        val frontLimit = OrbitLayout.frontLimit(fitScale)
+        val compact = frontLimit == 1
         LaunchedEffect(fitScale) {
             Log.i(TAG, "Volume %.0f x %.0f dp, scale %.2f%s".format(width.value, height.value, fitScale, if (compact) ", compact" else ""))
         }
-        val plan: OrbitPlan = remember(agents, snoozedIds, selectedId, compact) {
-            if (compact) {
-                val askingAgents = agents.filter { it.status.needsYou && it.id !in snoozedIds }
-                val shown = OrbitLayout.layout(askingAgents, snoozed = snoozedIds, keep = selectedId)
-                val drawn = shown.slots.mapTo(HashSet()) { it.agentId }
-                shown.copy(guides = emptyList(), hidden = agents.map { it.id }.filter { it !in drawn })
-            } else {
-                OrbitLayout.layout(agents, snoozed = snoozedIds, keep = selectedId)
-            }
+        val plan = remember(agents, snoozedIds, selectedId, frontLimit) {
+            OrbitLayout.layout(agents, snoozed = snoozedIds, keep = selectedId, frontLimit = frontLimit, compact = compact)
         }
+        // Only deliberate, continuous inspection (holding the actual target) starts a dwell.
+        // Tap/open acknowledge immediately. A hidden, covered or merely adjacent orb never counts.
+        val visible = remember(plan, sky, heldId) { plan.inspected(sky, heldId) }
+        LaunchedEffect(snapshot.source, visible) { AgentHub.setOrbitVisibleAgents(visible) }
         val drawn = remember(plan) { plan.slots.mapTo(HashSet()) { it.agentId } }
-        val labelled = remember(agents, selectedId, waiting, drawn) {
-            agents.filter {
+        val labelled = remember(agents, selectedId, waiting, drawn, sky) {
+            if (!sky) emptyList() else agents.filter {
                 val mood = OrbVisuals.moodOf(it.status)
                 val askingNow = mood == OrbMood.NEEDS_YOU && waiting[it.id]?.snoozed != true
                 it.id in drawn && (it.id == selectedId || askingNow || mood == OrbMood.FAILED)
-            }
+            }.map(::LabelPanel)
         }
         val coreLine = when (dropHint) {
             DropHint.OPEN -> dropOpen
@@ -309,15 +414,16 @@ fun AgentOrbitWindow() {
             null -> if (agents.isEmpty()) {
                 null
             } else {
-                val line = coreLineFormat.format(asking, working)
-                if (plan.hidden.isNotEmpty()) hiddenFormat.format(line, plan.hidden.size) else line
+                val more = if (plan.hidden.isNotEmpty()) stringResource(R.string.orbit_unshown, plan.hidden.size) else null
+                dragGuide ?: listOfNotNull(coreLineFormat.format(asking, working), laterCount, more).joinToString(" · ")
             }
         }
 
+        val coreDescription = if (showDetails && notice != null) notice else coreLine
         SpatialView(
             modifier = Modifier
                 .fillMaxSize()
-                .semantics { contentDescription = "Agent Orbit" }
+                .semantics { contentDescription = orbitTitle }
                 .pointerInput(Unit) {
                     // Which hand starts a gesture, for controller haptics. Observes only; never consumes.
                     awaitPointerEventScope {
@@ -378,14 +484,32 @@ fun AgentOrbitWindow() {
                     }
                 },
             attachments = {
-                labelled.forEach { agent ->
-                    AttachmentPanel(id = labelId(agent.id), size = null) { OrbLabel(agent, waiting[agent.id], now, snapshot.source == SnapshotSource.LIVE && snapshot.hostCount > 1) }
+                labelled.forEach { panel ->
+                    val agent = panel.agent
+                    AttachmentPanel(id = panel.attachmentId, size = null) {
+                        OrbLabel(agent, waiting[agent.id], now, multiHost, selectedId == agent.id)
+                    }
                 }
-                selected?.let { agent ->
+                if (!sky) {
+                    AttachmentPanel(id = SHEET_ID, size = sheetSize) {
+                        OrbitSheet(
+                            page, snapshot, waitingList, now, undo, message.takeIf { clearFailed },
+                            onRotate = { navigate(OrbitPage.ROTATE) }, listState = listState,
+                            onChoose = { id ->
+                                scene.onSelectAgent(id)
+                                fromList = true
+                            },
+                            onDismiss = { navigate(OrbitPage.SKY) },
+                        )
+                    }
+                }
+                selected?.takeIf { showDetails }?.let { agent ->
                     AttachmentPanel(id = DETAILS_ID, size = detailsSize) {
                         AgentDetails(
                             agent = agent,
-                            live = snapshot.source == SnapshotSource.LIVE, showHost = snapshot.source == SnapshotSource.LIVE && snapshot.hostCount > 1,
+                            live = scene.canOpenAgent(agent), showHost = multiHost,
+                            compact = panelWidth < 500.dp,
+                            onBack = if (fromList) ({ navigate(OrbitPage.DIRECTORY, restoreList = true) }) else null,
                             canSnooze = agent.status.needsYou && waiting[agent.id]?.snoozed != true,
                             canClear = AgentHub.canClear(agent),
                             onOpen = { AgentHub.open(agent.id) },
@@ -394,7 +518,7 @@ fun AgentOrbitWindow() {
                                 selectedId = null
                             },
                             onClear = {
-                                if (AgentHub.clear(agent.id)) selectedId = null
+                                if (AgentHub.clear(agent.id, expected = agent)) selectedId = null
                             },
                             onClose = { selectedId = null },
                         )
@@ -402,28 +526,28 @@ fun AgentOrbitWindow() {
                 }
                 if (panelText != null) {
                     AttachmentPanel(id = MESSAGE_ID, size = null) {
-                        FloatingMessage(message, undo, undoText, onUndo = { id -> AgentHub.undoClear(id) })
+                        FloatingMessage(message, undo)
                     }
                 }
-                AttachmentPanel(id = CORE_LABEL_ID, size = null) { CoreLabel(coreLabel, coreLine) }
+                if (sky) AttachmentPanel(id = CORE_LABEL_ID, size = null) {
+                    if (showDetails && notice != null) FloatingMessage(message, undo)
+                    else CoreLabel(coreLabel, coreLine, if (agents.isNotEmpty()) ({ navigate(OrbitPage.DIRECTORY) }) else null)
+                }
             },
             initial = { content, attachments ->
                 scene.build(content, fitScale = fitScale)
-                syncScene(content, attachments, scene, currentSnapshot.agents, currentWaiting, selectedId, labelled, panelText, selected != null, coreLine, a11yText, plan)
+                syncScene(content, attachments, scene, currentSnapshot.agents, currentWaiting, selectedId, labelled, panelText, showDetails, coreDescription, a11yText, plan, !sky)
             },
             update = { content, attachments ->
                 scene.setFitScale(fitScale)
-                syncScene(content, attachments, scene, snapshot.agents, waiting, selectedId, labelled, panelText, selected != null, coreLine, a11yText, plan)
+                syncScene(content, attachments, scene, snapshot.agents, waiting, selectedId, labelled, panelText, showDetails, coreDescription, a11yText, plan, !sky)
             },
         )
+        OrbitToolbar(
+            status, overview, demo, agents.size, snapshot.hostCount, width < 610.dp,
+            page, snapshot.unloadedWorktrees, scene, onPage = { navigate(it) },
+        )
     }
-
-    OrbitToolbar(
-        status = linkStatus(snapshot, link),
-        demo = demo,
-        unloadedWorktrees = snapshot.unloadedWorktrees, hostCount = if (snapshot.source == SnapshotSource.LIVE) snapshot.hostCount else 0,
-        onDemoChange = { AgentHub.setDemo(it) },
-    )
 }
 
 /** Localized accessibility names for the attachment owners. */
@@ -432,6 +556,7 @@ private data class AttachmentA11yText(
     val message: String,
     val coreLabel: String,
     val orbLabel: String,
+    val sheet: String,
 )
 
 private fun syncScene(
@@ -441,30 +566,32 @@ private fun syncScene(
     agents: List<AgentSummary>,
     waiting: Map<String, AttentionItem>,
     selectedId: String?,
-    labelled: List<AgentSummary>,
+    labelled: List<LabelPanel>,
     message: String?,
     showDetails: Boolean,
     coreLine: String?,
     text: AttachmentA11yText,
     plan: OrbitPlan,
+    showSheet: Boolean,
 ) {
-    scene.sync(content, agents, selectedId, waiting, plan)
-    val keep = labelled.map { it.id }.toSet()
-    scene.detachLabelsExcept(keep)
-    labelled.forEach { agent ->
-        val label = attachments.entity(labelId(agent.id))
-        if (label != null) {
+    scene.sync(content, agents, selectedId, waiting, plan, showSheet)
+    scene.detachLabelsExcept(labelled.mapTo(hashSetOf()) { it.agent.id })
+    labelled.forEach { panel ->
+        val agent = panel.agent
+        val label = attachments.entity(panel.attachmentId)
+        if (label != null && !label.describes(text.orbLabel, agent.title)) {
             // The orb itself is the interactive element; its floating label only names it.
             label.components.set(AccessibilityComponent(label = text.orbLabel, value = agent.title))
-            content.setAccessibilityActions(label, OrbitScene.semanticIdFor(agent.id) + LABEL_SEMANTIC_SUFFIX) {}
+            content.setAccessibilityActions(label, panel.semanticId) {}
         }
         scene.attachLabel(agent.id, label)
     }
     if (showDetails) {
         val details = attachments.entity(DETAILS_ID)
-        if (details != null) {
+        val title = agents.firstOrNull { it.id == selectedId }?.title.orEmpty()
+        if (details != null && !details.describes(text.details, title)) {
             // Panel-level identity only; its buttons keep their native Compose semantics.
-            details.components.set(AccessibilityComponent(label = text.details, value = agents.firstOrNull { it.id == selectedId }?.title ?: ""))
+            details.components.set(AccessibilityComponent(label = text.details, value = title))
             content.setAccessibilityActions(details, DETAILS_SEMANTIC_ID) {}
         }
         scene.placeFixedPanel(OrbitScene.FixedPanel.DETAILS, details)
@@ -473,7 +600,7 @@ private fun syncScene(
     }
     if (message != null) {
         val messagePanel = attachments.entity(MESSAGE_ID)
-        if (messagePanel != null) {
+        if (messagePanel != null && !messagePanel.describes(text.message, message)) {
             messagePanel.components.set(AccessibilityComponent(label = text.message, value = message))
             content.setAccessibilityActions(messagePanel, MESSAGE_SEMANTIC_ID) {}
         }
@@ -481,45 +608,66 @@ private fun syncScene(
     } else {
         scene.clearFixedPanel(OrbitScene.FixedPanel.MESSAGE)
     }
+    if (showSheet) {
+        scene.clearFixedPanel(OrbitScene.FixedPanel.CORE_LABEL)
+        val sheet = attachments.entity(SHEET_ID)
+        if (sheet != null && !sheet.describes(text.sheet, text.sheet)) {
+            sheet.components.set(AccessibilityComponent(label = text.sheet, value = text.sheet))
+            content.setAccessibilityActions(sheet, SHEET_SEMANTIC_ID) {}
+        }
+        scene.placeFixedPanel(OrbitScene.FixedPanel.SHEET, sheet)
+        return
+    }
+    scene.clearFixedPanel(OrbitScene.FixedPanel.SHEET)
     val coreLabelPanel = attachments.entity(CORE_LABEL_ID)
-    if (coreLabelPanel != null) {
+    if (coreLabelPanel != null && !coreLabelPanel.describes(text.coreLabel, coreLine.orEmpty())) {
         coreLabelPanel.components.set(AccessibilityComponent(label = text.coreLabel, value = coreLine ?: ""))
         content.setAccessibilityActions(coreLabelPanel, CORE_LABEL_SEMANTIC_ID) {}
     }
     scene.placeFixedPanel(OrbitScene.FixedPanel.CORE_LABEL, coreLabelPanel)
 }
 
+/** Do not replace native semantics on every unrelated frame or clock tick. */
+private fun Entity.describes(label: String, value: String): Boolean {
+    val current = components[AccessibilityComponent::class.java] ?: return false
+    return current.label == label && current.value == value
+}
+
 @Composable
-private fun OrbLabel(agent: AgentSummary, waiting: AttentionItem?, now: Long, showHost: Boolean = false) {
+private fun OrbLabel(agent: AgentSummary, waiting: AttentionItem?, now: Long, showHost: Boolean, selected: Boolean) {
     val color = if (waiting?.snoozed == true) OrbVisuals.snoozedStyle().color else OrbVisuals.styleOf(agent.status).color
-    val status = statusLabel(agent.status)
-    val baseDetail = when {
+    val status = when (agent.status) {
+        AgentStatus.WAITING -> stringResource(R.string.orbit_reply)
+        AgentStatus.PERMISSION -> stringResource(R.string.orbit_permission)
+        else -> statusLabel(agent.status)
+    }
+    val detail = when {
         waiting == null -> status
         waiting.snoozed -> stringResource(R.string.orbit_snoozed_until, waitingMinutesLeft(waiting.snoozedUntil, now))
         else -> stringResource(R.string.orbit_status_waited, status, waitedText(waiting.since, now))
     }
-    val detail = if (showHost && !agent.hostLabel.isNullOrBlank()) {
-        stringResource(R.string.orbit_status_workspace, agent.hostLabel, baseDetail)
-    } else {
-        baseDetail
-    }
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
+            .widthIn(max = OrbitLayout.LABEL_WIDTH_DP.dp)
+            .clip(shape)
             .backgroundMaterial(enable = true, style = Material.Regular)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .widthIn(max = 240.dp),
+            .then(if (selected) Modifier.border(3.dp, PicoTheme.colorScheme.fillPrimary, shape) else Modifier)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(Color(color.r, color.g, color.b)))
+        Box(Modifier.size(9.dp).clip(CircleShape).background(Color(color.r, color.g, color.b)))
         Column {
-            Text(agent.title, style = PicoTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(agent.title, style = PicoTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            if (showHost && !agent.hostLabel.isNullOrBlank()) {
+                Text(agent.hostLabel, style = PicoTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
             Text(
                 detail,
-                style = PicoTheme.typography.labelSmall,
-                // Still asking after the first chime: the waiting clock turns to the alert colour.
-                color = if (waiting?.escalated == true) PicoTheme.colorScheme.alert else PicoTheme.colorScheme.labelSecondary,
+                style = PicoTheme.typography.labelMedium,
+                color = PicoTheme.colorScheme.labelPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -529,93 +677,87 @@ private fun OrbLabel(agent: AgentSummary, waiting: AttentionItem?, now: Long, sh
 private fun AgentDetails(
     agent: AgentSummary,
     live: Boolean,
-    showHost: Boolean = false,
+    showHost: Boolean,
     canSnooze: Boolean,
     canClear: Boolean,
+    compact: Boolean,
     onOpen: () -> Unit,
     onSnooze: () -> Unit,
     onClear: () -> Unit,
+    onBack: (() -> Unit)?,
     onClose: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
             .backgroundMaterial(enable = true, style = Material.Regular)
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(agent.title, style = PicoTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val status = statusLabel(agent.status)
         val location = listOfNotNull(
+            statusLabel(agent.status),
             agent.hostLabel?.takeIf { showHost && it.isNotBlank() },
             agent.workspace?.takeIf { it.isNotBlank() },
-        ).joinToString(" · ").takeIf { it.isNotEmpty() }
-        Text(
-            location?.let { stringResource(R.string.orbit_status_workspace, status, it) } ?: status,
-            style = PicoTheme.typography.bodyMedium,
-            color = if (agent.status.needsYou) PicoTheme.colorScheme.alert else PicoTheme.colorScheme.labelSecondary,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
-                onClick = onOpen,
-                enabled = live && agent.worktreeId != null,
-                size = ButtonDefaults.Regular,
-            ) { Text(stringResource(R.string.orbit_open_in_workbench)) }
-            // Same as flinging the orb away.
-            if (canSnooze) Button(onClick = onSnooze, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_snooze)) }
-            if (canClear) Button(onClick = onClear, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_clear)) }
-            Button(onClick = onClose, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_close_details)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (onBack != null) IconButton(onClick = onBack) {
+                Icon(PicoIcons.Outlined.ArrowLeft, contentDescription = stringResource(R.string.orbit_back_list), modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(agent.title, style = PicoTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    location.joinToString(" · "), style = PicoTheme.typography.bodyMedium,
+                    color = PicoTheme.colorScheme.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SecondaryButton(stringResource(R.string.orbit_close_details), onClose)
+        }
+        if (live || canSnooze || canClear) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (live) Button(onClick = onOpen, size = ButtonDefaults.Small) {
+                    Text(stringResource(if (compact) R.string.orbit_compact_open else R.string.orbit_open_in_workbench), maxLines = 1)
+                }
+                if (canSnooze) SecondaryButton(stringResource(if (compact) R.string.orbit_compact_later else R.string.orbit_snooze), onSnooze)
+                if (canClear) SecondaryButton(stringResource(if (compact) R.string.orbit_compact_clear else R.string.orbit_clear), onClear)
+            }
         }
     }
 }
 
 /** The orbit's message panel: the empty-state text, the undo prompt of a clear, or both. */
 @Composable
-private fun FloatingMessage(text: String?, undo: UndoableClear?, undoText: String?, onUndo: (String) -> Unit) {
+private fun FloatingMessage(text: String?, undo: UndoableClear?) {
     Column(
-        Modifier
-            .clip(RoundedCornerShape(24.dp))
+        Modifier.widthIn(max = 460.dp).clip(RoundedCornerShape(22.dp))
             .backgroundMaterial(enable = true, style = Material.Regular)
-            .padding(horizontal = 24.dp, vertical = 16.dp)
-            .widthIn(max = 420.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (text != null) Text(text, style = PicoTheme.typography.bodyMediumMultiline)
-        if (undo != null && undoText != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    undoText,
-                    style = PicoTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                // Same business function everywhere: AgentHub.undoClear.
-                Button(onClick = { onUndo(undo.agentId) }, size = ButtonDefaults.Regular) { Text(stringResource(R.string.orbit_undo)) }
-            }
-        }
-    }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) { ClearNotice(text, undo) }
 }
 
 @Composable
-private fun CoreLabel(text: String, line: String?) {
+private fun CoreLabel(text: String, line: String?, onClick: (() -> Unit)?) {
     Column(
         modifier = Modifier
+            .widthIn(max = 285.dp)
             .clip(RoundedCornerShape(14.dp))
             .backgroundMaterial(enable = true, style = Material.Regular)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .then(
+                if (onClick != null) Modifier.spatialHoverEffect().clickable(
+                    role = Role.Button, onClickLabel = stringResource(R.string.orbit_list_open), onClick = onClick,
+                ) else Modifier,
+            )
+            .padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(text, style = PicoTheme.typography.titleSmall, color = PicoTheme.colorScheme.labelPrimary)
         // The core's summary, or what letting go of a held orb will do.
-        if (line != null) Text(line, style = PicoTheme.typography.labelSmall, color = PicoTheme.colorScheme.labelSecondary)
+        if (line != null) Text(line, style = PicoTheme.typography.labelMedium, color = PicoTheme.colorScheme.labelPrimary)
     }
 }
 
 /** "just now" / "3 min" / "2 h" for a waiting clock. */
 @Composable
-fun waitedText(since: Long, now: Long): String = waitedText(LocalContext.current.resources, since, now)
+fun waitedText(since: Long, now: Long): String = waitedText(LocalResources.current, since, now)
 
 fun waitedText(resources: Resources, since: Long, now: Long): String {
     val seconds = ((now - since).coerceAtLeast(0L)) / 1000L
@@ -629,86 +771,7 @@ fun waitedText(resources: Resources, since: Long, now: Long): String {
 }
 
 /** Whole minutes left in a snooze, at least 1 while it runs. */
-private fun waitingMinutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0L) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
-
-@Composable
-private fun OrbitToolbar(status: LinkStatus, demo: Boolean, unloadedWorktrees: Int, hostCount: Int = 0, onDemoChange: (Boolean) -> Unit) {
-    Toolbar {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(stringResource(R.string.orbit_title), style = PicoTheme.typography.titleSmall)
-            // Green "Live" only while the link vouches for the live status on show (core/LinkStatus).
-            val (badge, badgeColor) = when (status) {
-                is LinkStatus.Sample -> stringResource(R.string.orbit_sample_badge) to PicoTheme.colorScheme.alert
-                is LinkStatus.Live -> stringResource(R.string.orbit_live_badge) to PicoTheme.colorScheme.passable
-                is LinkStatus.Unavailable -> stringResource(R.string.toolbar_link_degraded) to PicoTheme.colorScheme.alert
-                LinkStatus.AwaitingPairing -> stringResource(R.string.toolbar_link_pairing) to PicoTheme.colorScheme.labelSecondary
-                LinkStatus.Offline -> stringResource(R.string.toolbar_link_offline) to PicoTheme.colorScheme.labelSecondary
-            }
-            Text(badge, style = PicoTheme.typography.labelMedium, color = badgeColor)
-            if (hostCount > 1) {
-                Text(
-                    stringResource(R.string.hosts_count_badge, hostCount),
-                    style = PicoTheme.typography.labelMedium,
-                    color = PicoTheme.colorScheme.labelSecondary,
-                )
-            }
-            if (status.needsYou > 0) {
-                Text(
-                    // While the status is unavailable, the count is the last known one.
-                    stringResource(
-                        if (status is LinkStatus.Unavailable) R.string.toolbar_needs_you_last else R.string.toolbar_needs_you,
-                        status.needsYou,
-                    ),
-                    style = PicoTheme.typography.labelMedium,
-                    color = PicoTheme.colorScheme.alert,
-                )
-            }
-            // The host has more workspaces than the headset loads; say so instead of hiding it.
-            if (unloadedWorktrees > 0) {
-                Text(
-                    stringResource(R.string.orbit_unloaded, unloadedWorktrees),
-                    style = PicoTheme.typography.labelMedium,
-                    color = PicoTheme.colorScheme.labelSecondary,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Legend()
-            Spacer(Modifier.width(8.dp))
-            val toggleLabel = stringResource(R.string.orbit_samples_toggle)
-            Text(toggleLabel, style = PicoTheme.typography.labelMedium)
-            // The visible text sits beside the switch; give the switch itself the accessible name.
-            Switch(
-                checked = demo,
-                onCheckedChange = onDemoChange,
-                modifier = Modifier.semantics { contentDescription = toggleLabel },
-            )
-        }
-    }
-}
-
-@Composable
-private fun Legend() {
-    val entries = listOf(
-        OrbMood.NEEDS_YOU to R.string.orbit_legend_needs_you,
-        OrbMood.WORKING to R.string.orbit_legend_working,
-        OrbMood.DONE to R.string.orbit_legend_done,
-        OrbMood.FAILED to R.string.orbit_legend_failed,
-        OrbMood.IDLE to R.string.orbit_legend_quiet,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        entries.forEach { (mood, label) ->
-            val c = OrbVisuals.styleOf(mood).color
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(c.r, c.g, c.b)))
-                Text(stringResource(label), style = PicoTheme.typography.labelSmall, color = PicoTheme.colorScheme.labelSecondary)
-            }
-        }
-    }
-}
+internal fun waitingMinutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0L) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
 
 @Composable
 fun statusLabel(status: AgentStatus): String = stringResource(

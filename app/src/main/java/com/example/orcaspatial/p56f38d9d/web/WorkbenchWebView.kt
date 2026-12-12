@@ -21,6 +21,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.net.toUri
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
@@ -131,6 +132,7 @@ class WorkbenchWebView(
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, BRIDGE_OBJECT, rules) {
                     _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, _: JavaScriptReplyProxy ->
+                if (destroyed || !isMainFrame || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
                 val data = message.data ?: return@addWebMessageListener
                 listener.onBridgeMessage(data, sourceOrigin.toString(), isMainFrame)
             }
@@ -151,18 +153,19 @@ class WorkbenchWebView(
         if (target.carriesPairing) {
             // Keep the offer out of the initial request and Android's built-in error page.
             // Present it only to this document before Orca Web parses and erases it.
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                val path = JSONObject.quote(lastUrl.toUri().encodedPath)
+                val suffix = JSONObject.quote(target.loadUrl.removePrefix(lastUrl))
+                pairingScript = WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    "if (window.top === window && location.pathname === $path) " +
+                        "{ history.replaceState(null, '', location.pathname + $suffix); }",
+                    rules,
+                )
+            } else {
                 listener.onPageState(PageState.Failed(lastUrl, "document_start_unsupported"))
                 return
             }
-            val path = JSONObject.quote(Uri.parse(lastUrl).encodedPath)
-            val suffix = JSONObject.quote(target.loadUrl.removePrefix(lastUrl))
-            pairingScript = WebViewCompat.addDocumentStartJavaScript(
-                webView,
-                "if (window.top === window && location.pathname === $path) " +
-                    "{ history.replaceState(null, '', location.pathname + $suffix); }",
-                rules,
-            )
         }
         webView.loadUrl(if (target.carriesPairing) lastUrl else target.loadUrl)
     }
@@ -224,14 +227,14 @@ class WorkbenchWebView(
     }
 
     private fun openExternally(url: String) {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val uri = runCatching { url.toUri() }.getOrNull() ?: return
         val intent = Intent(Intent.ACTION_VIEW, uri)
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             webView.context.startActivity(intent)
         } catch (missing: ActivityNotFoundException) {
-            Log.w(TAG, "No handler for external link", missing)
+            Log.w(TAG, "No handler for external link")
         }
     }
 
@@ -323,10 +326,7 @@ class WorkbenchWebView(
         }
 
         override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-            if (BuildConfig.DEBUG) {
-                // Even a failed WebSocket's path can contain a relay secret.
-                Log.d(WEB_CONSOLE_TAG, "${consoleMessage.messageLevel()} at line ${consoleMessage.lineNumber()}")
-            }
+            // Page text and socket paths may contain credentials. Never forward the console.
             return true
         }
 
@@ -351,6 +351,14 @@ class WorkbenchWebView(
             probe.webViewClient = object : WebViewClient() {
                 private var resolved = false
 
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    // A probe may share a renderer with its opener. Never reuse a dead WebView.
+                    resolved = true
+                    mainHandler.removeCallbacks(release)
+                    if (popupProbes.remove(view)) view.destroy()
+                    return true
+                }
+
                 override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                     if (!resolved) {
                         resolved = true
@@ -372,7 +380,6 @@ class WorkbenchWebView(
 
     companion object {
         const val TAG = "OrcaWorkbench"
-        const val WEB_CONSOLE_TAG = "OrcaWebConsole"
         const val BRIDGE_OBJECT = "OrcaSpatialHost"
 
         /** How long a window.open() probe may wait for its first navigation. */

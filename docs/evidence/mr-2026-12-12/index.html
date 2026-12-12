@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>智能体星图 · 修复前后对比与验收</title>
+<style>
+:root{--ink:#152c3b;--quiet:#536775;--line:#dce4e6;--teal:#086854;--light:#e4f4ee;--paper:#f4f6f6;--accent:#94421b;--night:#102b39}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.68 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:.01em}
+main,nav{width:min(1200px,92vw);margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+nav,.row,.brand,.tools,.spread{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{min-height:64px;gap:24px}
+nav .brand{margin-right:auto;letter-spacing:-.025em;font-size:19px;font-weight:700}
+nav a,small,.meta,.caption,figcaption{font-size:14px}
+a{color:var(--teal);text-underline-offset:4px}
+nav a{text-decoration:none;font-weight:600}
+a:hover{text-decoration:underline}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3{line-height:1.32;letter-spacing:-.028em;text-wrap:balance}
+h1{font-size:clamp(31px,3vw,45px);margin:10px 0}
+h2{font-size:clamp(23px,2.2vw,31px)}
+h3{font-size:20px}
+p,figcaption{color:var(--quiet);text-wrap:pretty}
+.intro{padding:40px 0 28px}
+.meta,.eyebrow,output,b{font-variant-numeric:tabular-nums}
+.meta{color:var(--teal);font-weight:650;letter-spacing:.045em}
+.spread{justify-content:space-between}
+.eyebrow{font-size:13px;color:var(--teal);font-weight:700;letter-spacing:.09em;display:inline-block;margin-bottom:7px}
+.panel{background:white;border-radius:21px;box-shadow:0 1px 2px #18384b10;border:1px solid var(--line);overflow:hidden}
+.panel .top{padding:22px 26px 18px}
+button,select,input{font:inherit;color:inherit;accent-color:var(--teal)}
+button,select{cursor:pointer;background:#edf2f2;border:0;border-radius:9px;font-weight:600;font-size:14px;min-height:38px;padding:7px 15px}
+button:hover,select:hover{background:#dae6e5}
+button[aria-pressed=true]{background:var(--teal);color:white}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #378eee;outline-offset:3px}
+.tools{padding:15px 26px;border-top:1px solid var(--line);font-size:14px;gap:22px}
+.tools label{display:flex;align-items:center;gap:7px;cursor:pointer}
+input[type=checkbox]{width:17px;height:17px;margin:0}
+input[type=range]{width:clamp(100px,13vw,190px)}
+output{font-weight:700;min-width:2em}
+.layout{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);align-items:stretch}
+.graph{background:var(--night);color:#fff;display:flex;flex-direction:column;justify-content:space-between}
+.graph .spread{padding:15px 22px 2px;color:#c5dce7;gap:4px}
+.graph svg{display:block;width:100%;height:auto}
+.graph .caption{color:#c9dbe2;padding:4px 22px 18px;font-size:13px}
+.data{display:grid;grid-template-columns:repeat(3,1fr);padding:14px 20px 17px;gap:10px;border-top:1px solid #ffffff25;font-size:13px;color:#c5dce7}
+.data b{display:block;font-size:25px;color:white;line-height:1.36;letter-spacing:-.015em}
+.data b.issue{color:#ffb187}
+.insight{padding:22px;display:flex;flex-direction:column;gap:13px}
+.insight p{font-size:15px}
+.figurelink{display:block;overflow:hidden;border-radius:12px;background:#d7e0e0;position:relative;cursor:zoom-in}
+.figurelink img{display:block;width:100%;height:auto}
+.figurelink:after{content:"查看完整截图";position:absolute;bottom:9px;right:9px;background:#102735de;color:white;border-radius:7px;padding:4px 10px;font-size:12px}
+#focus img{aspect-ratio:1.67;object-fit:cover;object-position:50% 0;transform:scale(1.38);transform-origin:50% 42%}
+.tip{background:var(--light);padding:14px 16px;border-radius:12px;color:#1b584a;font-size:14px;margin-top:auto}
+.tip strong{color:#064836}
+section{margin-bottom:42px;scroll-margin-top:20px}
+section>h2{margin-bottom:10px}
+section>p{margin-bottom:18px;max-width:75ch}
+.cases{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.case{padding:18px}
+.case h3{margin:1px 0 12px}
+.case figure{margin:12px 0}
+.case p{font-size:15px}
+.case .figurelink img{aspect-ratio:1.6;object-fit:cover;object-position:50% 96%}
+.label{display:inline-block;background:#fff0e4;color:#924217;padding:3px 10px;border-radius:6px;font-size:13px;font-weight:650}
+.good{background:var(--light);color:var(--teal)}
+.gallery{display:grid;grid-template-columns:minmax(260px,.74fr) minmax(0,1.26fr)}
+.menu{display:grid;align-content:start;padding:14px}
+.menu button{display:flex;gap:14px;text-align:left;border-radius:9px;align-items:center;background:transparent;font-size:15px;min-height:44px;padding:8px 12px;font-weight:500}
+.menu button:hover{background:#f3f6f6}
+.menu button[aria-pressed=true]{background:var(--light);color:var(--teal);font-weight:700}
+.menu span{font:12px/1.4 ui-monospace,monospace;color:var(--quiet)}
+#photo{background:#f9fbfa;padding:20px;border-left:1px solid var(--line)}
+#photo img{max-height:565px;object-fit:contain;background:#e8eeed}
+#phototext{margin:12px 0 0;min-height:50px}
+#phototext strong{color:var(--ink)}
+footer{padding:24px 0 40px;border-top:1px solid var(--line);color:var(--quiet);font-size:14px}
+#proof{margin-top:38px}
+@media(max-width:860px){
+.layout,.gallery{grid-template-columns:1fr}
+#focus img{max-height:360px}
+.menu{display:flex;overflow-x:auto;gap:7px;scrollbar-width:thin}
+.menu button{white-space:nowrap;min-height:40px}
+#photo{border-left:none;border-top:1px solid var(--line)}
+.insight{display:grid;grid-template-columns:1fr 1fr;align-items:start}
+#focus{grid-row:1/4}
+.insight h3{margin:0}
+.tools{gap:14px}
+}
+@media(max-width:650px){
+nav{padding:14px 0;gap:12px}nav .brand{width:100%}
+.intro{padding:24px 0}
+.cases,.insight{display:grid;grid-template-columns:1fr}
+.case,.panel .top,.tools,.insight,#photo{padding:15px}
+.graph .spread,.graph .caption,.data{padding-left:14px;padding-right:14px}
+.data{font-size:12px;gap:4px}.data b{font-size:20px}
+.top button{min-height:36px;padding:6px 13px}
+.tools label:first-child{width:100%}input[type=range]{flex:1}
+#counts{gap:7px}.intro p,section>p{font-size:15px}
+section{margin-bottom:32px}
+#focus{grid-row:auto}
+}
+#comparisons{padding:20px 24px}
+#comparisons .cases{margin:18px 0}
+#comparisons figure{min-width:0}
+#comparisons figcaption{margin-top:10px;line-height:1.6}
+#comparisons .label{margin:0 0 9px}
+#comparisons .figurelink img{aspect-ratio:1.36;object-fit:cover;object-position:center 46%}
+#comparisons .low img{object-position:center 100%}
+#comparisons .figurelink{background:#e4e8eb}
+#comparisons .tip{margin-top:10px}
+#compare-nav{gap:8px}
+#compare-nav button{padding-inline:13px}
+@media(max-width:650px){#comparisons{padding:14px}#compare-nav button{font-size:13px;padding-inline:10px}}
+</style>
+<header>
+<nav aria-label="导航">
+  <div class="brand"><svg width="31" height="31" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="7" fill="#0a725f"/><ellipse cx="16" cy="16" rx="16" ry="6.5" transform="rotate(-35 16 16)" stroke="#0a725f" fill="none" stroke-width="1.8"/><circle cx="26" cy="7" r="3.5" fill="#e29a3e"/></svg>Orca Spatial</div>
+  <a href="#comparisons">前后对比</a><a href="#geometry">布局测量</a><a href="#proof">提醒对照</a><a href="#photos">操作截图</a><a href="../../review-2026-12-12-mr.md">完整评审 ↗</a>
+</nav>
+</header>
+<main>
+<div class="intro">
+<div class="meta">MR 修复验收　/　2026.12.12　/　V1.0.2</div>
+<h1>前方留给三颗星，全部请求都能找到</h1>
+<p>打开“全部”查看其他任务，选中后目标会进入视野，详情留在下方。工作台的等待数也可以直接点开。</p>
+</div>
+<section id="comparisons" class="panel">
+  <div class="row" id="compare-nav" role="group" aria-label="选择对照场景"></div>
+  <div class="cases" aria-live="polite">
+    <figure>
+      <span class="label">修复前</span>
+      <a class="figurelink" id="old-shot" target="_blank" rel="noopener"><img alt="" id="old-img"></a>
+      <figcaption id="old-caption"></figcaption>
+    </figure>
+    <figure>
+      <span class="label good">修复后</span>
+      <a class="figurelink" id="new-shot" target="_blank" rel="noopener"><img alt="" id="new-img"></a>
+      <figcaption id="new-caption"></figcaption>
+    </figure>
+  </div>
+  <div class="tip" id="compare-note"></div>
+  <p class="caption">PICO 6.3.0 模拟器实拍。合成主机数据与内置示例仅用于验证，机位、窗口朝向和读数随场景不同。点图可查看完整视野。<a href="../../mr-fixes-2026-12-12.md">查看验收记录</a></p>
+</section>
+<section id="geometry" class="panel">
+  <div class="spread top">
+    <div><span class="eyebrow">01　/　空间布局</span><h2>原版问题与评审时的试排</h2></div>
+    <div class="row" id="counts" role="group" aria-label="同时等待数"></div>
+  </div>
+  <div class="layout">
+    <div class="graph">
+      <div class="spread"><small id="modeName">正投影 · 修复前</small><small>场景单位 mm</small></div>
+      <svg id="map" viewBox="0 0 640 390" role="img" aria-label="注意力弧、标签中心与窗口边界"></svg>
+      <div class="caption">虚线为体积上边界。标签用等宽示意框，原布局的球心、半径和标签高度按源码换算。相交数不含投影遮挡。</div>
+      <div class="data" aria-live="polite">
+        <div><b id="gap"></b>最近球心距</div>
+        <div><b id="diameter"></b>可见球直径</div>
+        <div><b id="pairs"></b>相交球体</div>
+      </div>
+    </div>
+    <div class="insight">
+      <a class="figurelink" id="focus" target="_blank" rel="noopener"><img id="focusimg" alt=""></a>
+      <h3 id="finding"></h3><p id="explain"></p>
+      <div class="tip" id="suggestion"></div>
+    </div>
+  </div>
+  <div class="tools">
+    <label>斜视角度 <input id="angle" type="range" min="-45" max="45" value="0" step="5"><output id="degrees" for="angle">0°</output></label>
+    <label><input id="hits" type="checkbox">命中范围</label>
+    <label><input id="details" type="checkbox">打开详情</label>
+    <label><input id="proposal" type="checkbox">试排前弧 3 项</label>
+  </div>
+</section>
+<section id="proof">
+  <span class="eyebrow">02　/　修复前的 RELEASE 对照实验</span>
+  <h2>两次画面都看不见星球，只有一次出现了通知条</h2>
+  <p>同一台合成主机，两次从工作中变为需要授权。两次都触发初始闪烁和提示音指令。以下截取等待约 47 秒的工作台下部，点击可查看整个视野。</p>
+  <div class="cases">
+    <article class="panel case">
+      <div class="spread"><small>相机右转 6°</small><span class="label">窗口进入视野</span></div>
+      <figure><a class="figurelink" href="edge-47.jpg" target="_blank" rel="noopener"><img src="edge-47.jpg" alt="画面里没有星球，工作台下方仅有徽标，无查看通知"></a></figure>
+      <h3>只有徽标，没有后续通知</h3><p>10:07:45 出现请求。系统报告星图可见，约 49 秒的观察期内没有发出通知条。</p>
+    </article>
+    <article class="panel case">
+      <div class="spread"><small>相机复位</small><span class="label good">窗口在视野外</span></div>
+      <figure><a class="figurelink" href="away-47.jpg" target="_blank" rel="noopener"><img src="away-47.jpg" alt="工作台工具栏上方有一条查看请求的通知"></a></figure>
+      <h3>45.17 秒后出现「查看」</h3><p>10:08:38 再次请求，10:09:23 提醒。建议只有实际展示的请求才可累计看过时长。</p>
+    </article>
+  </div>
+</section>
+<section id="photos">
+  <span class="eyebrow">03　/　首次评审的 PICO 模拟器截图</span>
+  <h2>从连接到撤销</h2>
+  <p>内置示例和隔离的合成主机。这里只评估原生工作台、星图与桥的行为，主机网页为测试夹具。</p>
+  <div class="panel gallery">
+    <div class="menu" role="group" aria-label="选择操作场景" id="menu"></div>
+    <figure id="photo"><a class="figurelink" id="full" target="_blank" rel="noopener"><img id="actual" alt=""></a><figcaption id="phototext" aria-live="polite"></figcaption></figure>
+  </div>
+</section>
+<footer class="spread">
+  <span>Spatial SDK 6.3.4　·　模拟器 6.3.0　·　真机手感、音频和帧率待测</span>
+  <div class="row"><a href="MrReviewTest.kt.txt">JVM 检查</a><a href="../../review-2026-12-12-mr.md">阅读完整评审</a></div>
+</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const states={
+  1:['crowd-1','一个目标，标签可以读清','最低一档标签中心在 192.8 mm。打开详情时，详情占用相同的高度范围。'],
+  5:['crowd-5','单排已接近上边界','第二档标签中心在 234.8 mm。即使球体没相交，过长的标题和等待时间也会争用空间。'],
+  6:['six','第六颗球挡住了第一个名字','第二排球心高 195 mm，第一排中心标签高 192.8 mm。两者只差 2.2 mm。第六颗的标签中心已经超过体积上沿。'],
+  16:['crowd-16','第四排开始出现球体相交','每排间隔缩至 29.3 mm，已经小于 42 mm 的球体直径。继续缩小会让捏合更难瞄准。'],
+  24:['crowd-24','五排星球挤成一片','最小球心距为直径的约一半。实际相交有 15 对，另有 3D 中不相交但正面看会重叠的目标。']
+}
+let count=6
+function button(name,parent,handler){
+  const b=document.createElement('button')
+  b.type='button'; b.textContent=name; b.onclick=handler
+  parent.append(b); return b
+}
+for(const n of Object.keys(states))button(n+' 项',el('counts'),()=>{count=+n;draw()})
+function slots(n,trial){
+  const shown=trial?Math.min(3,n):n, rows=Math.ceil(shown/5)
+  const gap=rows===1?0:Math.min(75,88/(rows-1))
+  const scale=rows===1?1:Math.max(.6,gap/75)
+  return Array.from({length:shown},(_,i)=>{
+    const row=Math.floor(i/5), col=i%5, len=Math.min(5,shown-row*5)
+    const centered=col%2?(col+1)/2:-col/2
+    const theta=(centered-(len%2?0:.5))*(trial ? .77 : .425)
+    const y=(trial ? 112 : 120)+row*gap
+    return {i:i+1,x:200*Math.sin(theta),z:200*Math.cos(theta),y,r:35*scale,
+      label:y+72.8+Math.abs(centered)%2*42}
+  })
+}
+function draw(){
+  const trial=el('proposal').checked, angle=+el('angle').value, rad=angle*Math.PI/180
+  const details=el('details').checked, hits=el('hits').checked
+  const points=slots(count,trial)
+  let nearest=Infinity,overlap=0
+  const x=p=>320+(.91*(p.x*Math.cos(rad)-p.z*Math.sin(rad))),y=v=>322-.91*v
+  for(const a of points)for(const b of points)if(a.i<b.i){
+    const d=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)
+    nearest=Math.min(d,nearest)
+    if(d<a.r+b.r)overlap++
+  }
+  const diameter=points[0].r*2
+  el('modeName').textContent=trial?'评审试排 · 非实装坐标':'修复前 · 正投影'
+  el('degrees').textContent=angle+'°'
+  el('gap').textContent=nearest===Infinity?'—':Number(nearest.toFixed(1))+' mm'
+  el('pairs').textContent=overlap+' 对'
+  el('pairs').className=overlap?'issue':''
+  el('diameter').textContent=diameter+' mm'
+  Array.from(el('counts').children).forEach(b=>b.setAttribute('aria-pressed',parseInt(b.textContent)===count))
+  const line=(v,color)=>'<path d="M24 '+y(v)+'H616" stroke="'+color+'" stroke-dasharray="5 6"/>'
+  let svg='<defs><radialGradient id="ball" cx=".33" cy=".25" r=".8"><stop stop-color="#ffda91"/><stop offset="1" stop-color="#de8c28"/></radialGradient></defs>'
+  for(let h=0;h<=300;h+=50)if(h!==250)svg+=line(h,'#294959')
+  svg+=line(250,'#9dcedd')+'<text x="24" y="85" fill="#c2dae3" font-size="14">250 mm</text>'
+  svg+='<ellipse cx="320" cy="322" rx="207" ry="44" stroke="#477184" stroke-width="1.4" fill="none"/><ellipse cx="320" cy="322" rx="144" ry="31" fill="none" stroke="#477184"/><circle cx="320" cy="322" r="58" fill="#ffbe5b" opacity=".12"/><circle cx="320" cy="322" r="41" fill="#ffe1a5"/><text x="320" y="327" fill="#664523" text-anchor="middle" font-size="15" font-weight="700">Orca</text>'
+  for(const p of points){
+    const left=x(p)-50, top=y(p.label)-15
+    svg+='<g><rect x="'+left+'" y="'+top+'" width="100" height="30" rx="9" fill="'+(p.label>250?'#ffd3bc':'#e5eef1')+'"/><text x="'+x(p)+'" y="'+(top+20)+'" text-anchor="middle" fill="#17313f" font-size="14">请求 '+p.i+'</text></g>'
+  }
+  for(const p of [...points].sort((a,b)=>a.z-b.z)){
+    svg+='<g transform="translate('+x(p)+' '+y(p.y)+')"><circle r="'+p.r*.91+'" fill="url(#ball)" stroke="#ffcc73"/><text y="5" text-anchor="middle" font-size="14" font-weight="700" fill="#4c310f">'+p.i+'</text>'
+    if(hits)svg+='<circle r="'+.91*Math.max(30,p.r*1.6)+'" fill="#72eee5" fill-opacity=".09" stroke="#83e4da" stroke-width="1.5" stroke-dasharray="4 3"/>'
+    svg+='</g>'
+  }
+  if(details){
+    const left=trial?378:320-190-110*Math.sin(rad),top=trial?272:y(200)-62
+    const width=trial?224:380
+    svg+='<g transform="translate('+left+' '+top+')"><rect width="'+width+'" height="'+(trial?94:124)+'" rx="16" fill="#f3f8f9" stroke="#bdcccc"/><text x="18" y="30" font-size="17" font-weight="650" fill="#163343">请求 1 · 等待回复</text><rect x="18" y="46" width="122" height="34" rx="10" fill="#126451"/><text x="79" y="68" text-anchor="middle" fill="white" font-size="14">在工作台打开</text><text x="156" y="68" fill="#264956" font-size="14">关闭</text></g>'
+  }
+  if(trial&&count>3)svg+='<rect x="30" y="300" width="165" height="42" rx="12" fill="#17695d"/><text x="112" y="326" text-anchor="middle" fill="white" font-weight="600" font-size="15">查看全部 '+count+' 项</text>'
+  el('map').innerHTML=svg
+  const [file,title,note]=states[count],opened=count===6&&details
+  const src=(opened?'six-details':file)+'.jpg'
+  el('focus').href=src;el('focusimg').src=src
+  el('focusimg').alt='原版模拟器，'+count+' 个等待'+(opened?'，选中其一':'')
+  el('finding').textContent=(trial?'原版 · ':'')+(opened?'打开详情后，第六颗也被挡住':title)
+  el('explain').textContent=opened?'详情中心高 200 mm，放在等待标签前方。核心摘要显示 6 项，能直接看清的球只剩 5 颗。':note
+  el('suggestion').innerHTML=trial?'<strong>早期方案</strong>　图中为评审时的初步试排。实装版改为下方居中的详情，具体效果见顶部截图。':'<strong>试一试</strong>　打开详情或命中范围，再切换前弧 3 项试排。照片保留首次评审时的原版，面板宽度仅为示意。'
+}
+for(const id of ['hits','details','angle','proposal'])el(id).oninput=draw
+draw()
+const comparisons=[
+  ['6 项与详情','six-details','final-selected','第二排星球和周围标签被详情挡住，难以找到其他任务。','从目录选中原本隐藏的第 6 项。白环标明目标，三张标签仍可读，详情和操作收在下方。','点击详情左上角的返回按钮，可回到刚才的列表位置。'],
+  ['24 项等待','crowd-24','final-24','5 排共 24 颗球，按场景中的半径计算有 15 对相交。','前弧展示 3 颗，摘要标明其余 21 项。这个场景中显示的等待球之间没有相交。','点击核心摘要或“全部 24 项”，即可查看所有已加载的智能体。'],
+  ['完整列表','six','final-directory','第六颗的名字在体积上缘被裁，第一颗的名字又被它盖住。','列表以等待时间排序，按需加载行。每行都有状态和工作区，多主机时另有主机名称。','列表覆盖时会禁用背后星球和核心的交互与读屏动作。新开目录回到顶部，详情返回则保留位置。'],
+  ['窗口边缘','edge-47','nudge5','相机稍微右转。星球不在画面里，旧版却已把它记成看过。','相同的边缘条件下，出现了带“查看”的工作台提醒。本轮实测约 45.77 秒。','窗口状态只作为前提。需要明确选中、打开或持续拿住对应等待球，才能停止这一项后续的声音和通知。'],
+  ['主机掉线','degraded','final-degraded','主机掉线后文案变长，示例开关挤成竖排。','工具栏给控件留出固定位置，状态和数量分行。打开列表可查看受影响的主机。','两张图都是双主机单侧掉线。右图采用更多等待项，测试长状态和两位数计数。'],
+  ['侧面视角','side','final-side','转向正确，但轨道球从核心汇总前方经过，标签也可能相互遮挡。','摘要放到前景，带相同前缀的长标题保留首尾，侧面可以辨认三个请求。','软件只能获知四个观察方向。侧视图可以验证朝向，不能代替头显上的实际可读性测试。'],
+  ['稍后提醒','snooze-one','final-snoozed','唯一的等待项暂缓后，核心显示 0，工具栏仍显示 1 个待处理。','核心和工具栏分开统计等待与暂缓。暂缓项仍能从列表进入。','在工作台点击状态文字，可以查看等待与暂缓项。<a href="verified/final-dialog.jpg" target="_blank" rel="noopener">查看工作台实拍</a>'],
+  ['选中与旋转','asking','release-selection','选中标记只依赖光晕，背景任务可能被前弧盖住。','安装包中的示例实拍。非等待任务选中后停在核心旁边，白环和下置标签指向同一任务。','指南提供旋转模式，进入后看到的是星图和工具栏。<a href="verified/release-rotation.jpg" target="_blank" rel="noopener">查看旋转模式</a>']
+]
+function compareAt(index){
+  const [name,before,after,left,right,note]=comparisons[index]
+  for(const [id,src,desc] of [['old',before+'.jpg',left],['new','verified/'+after+'.jpg',right]]){
+    const link=el(id+'-shot'),im=el(id+'-img')
+    im.alt=name+' · '+desc; im.src=src;link.href=src; link.classList.toggle('low',index===3)
+    el(id+'-caption').textContent=desc
+  }
+  el('compare-note').innerHTML=note
+  Array.from(el('compare-nav').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===index))
+}
+comparisons.forEach((row,i)=>button(row[0],el('compare-nav'),()=>compareAt(i)))
+compareAt(0)
+const gallery=[
+ ['degraded','双主机 · 一台掉线','右下角“显示示例智能体”挤成纵排，开关压住文字。优先给操作留宽度，把图例移入可展开的说明。'],
+ ['twoask','两个等待 · 选中其一','内置示例。打开详情后两个等待球仍在，名字却都被面板遮住，难以辨认另一个请求。'],
+ ['six','六个等待 · 标签越界','第二排中央球盖住第一排标签，自己的标签也只剩一条边。'],
+ ['six-details','六个等待 · 详情遮挡','上方详情挡住第二排，第一排的标签几乎全部被遮挡。'],
+ ['crowd-24','二十四个等待 · 球体相交','只有五列位置，球体、标签和光晕都很难分开。图上方可单独检查三维球心间距。'],
+ ['side','左侧视角 · 摘要被挡','日志确认已切换到左侧。星图转向正确，轨道上的绿色球仍挡住核心摘要。'],
+ ['asking','查看详情 · 对比度','内置示例。浅色详情上的橙黄小字不易辨认，建议用主文字色表达状态，用颜色和形状辅助。'],
+ ['snooze-one','暂缓 · 两处数字不一致','唯一请求已暂缓，核心显示 0 个等你，工具栏仍显示 1 个等你处理。'],
+ ['undo','清除 · 撤销提示','本次在 5 秒内撤销成功。若主机拒绝提交，建议说明未清除的原因。'],
+ ['noagents','空星图 · 未连接','保留简短的配对说明。未连接、已连接但空、状态不可用应提供不同的下一步。'],
+ ['connect','初次连接 · 预览入口','地址是必填项，可选主机名却放在最前。建议突出地址和连接，示例预览作为次操作。'],
+ ['manager','管理主机 · 操作密度','非当前主机一行有切换、新窗口、断开三个按钮，整行还可以切换。建议把断开与常用操作分离。'],
+ ['workbench','跨主机 · 后台聚焦','从主机 B 打开 A 的请求，激活的标签页转到 A，合成工作区按预期被选中。'],
+ ['disconnected','全部断开 · 退出前','B、A 依次断开。底部已经显示“未连接”。'],
+ ['restarted','重新启动 · 自动重连','同一台模拟器重新启动应用，B 自动恢复。建议保留用户明确选择的空列表。']
+]
+function choose(i){
+  const [file,title,note]=gallery[i]
+  const path=file+'.jpg'
+  el('actual').src=path;el('actual').alt=title;el('full').href=path
+  el('phototext').innerHTML='<strong>'+title+'</strong>　'+note
+  Array.from(el('menu').children).forEach((b,k)=>b.setAttribute('aria-pressed',i===k))
+}
+gallery.forEach((item,i)=>{
+  const b=button(item[1],el('menu'),()=>choose(i))
+  const num=document.createElement('span')
+  num.textContent=String(i+1).padStart(2,'0')
+  b.prepend(num)
+})
+choose(0)
+</script>
+</html>

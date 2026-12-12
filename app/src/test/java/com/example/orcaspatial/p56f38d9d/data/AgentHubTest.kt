@@ -422,7 +422,8 @@ class AgentHubTest {
 
         hub.advance(40_000) // a1's pop-up is due, and a2's comes within the merge window
         assertEquals(
-            listOf(NudgeRequest(null, AttentionAction.Nudge("a1", "Agent a1", askedAgainAt, count = 2), sample = false)),
+            listOf(NudgeRequest(null, AttentionAction.Nudge("a1", "Agent a1", askedAgainAt, count = 2,
+                requests = mapOf("a1" to askedAgainAt, "a2" to newAt)), sample = false)),
             nudges,
         )
     }
@@ -591,6 +592,7 @@ class AgentHubTest {
         hub.advance(5_000)
         AgentHub.setDemo(true)
         AgentHub.orbitWindowOpened()
+        AgentHub.setOrbitVisibleAgents(setOf(CHECKOUT))
         AgentHub.setOrbitInView(true) // from now on the orbit is in view, showing the samples
 
         hub.advance(39_000)
@@ -603,6 +605,7 @@ class AgentHubTest {
             nudges,
         )
         assertFalse(attentionOf("a1").seen)
+        AgentHub.setOrbitVisibleAgents(setOf("a1"))
         hub.advance(3_000)
         assertTrue("with the real agents on show, the orbit in view sees it", attentionOf("a1").seen)
     }
@@ -624,7 +627,7 @@ class AgentHubTest {
         assertEquals("live data behind the preview leaves the samples' prompt", UndoableClear(DOCS, docs.title), AgentHub.undoableClear.value)
         assertFalse("and their clear", DOCS in shown())
         hub.advance(ClearQueue.UNDO_MILLIS)
-        assertEquals("the live clear goes out on time", listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"))), commands)
+        assertEquals("the live clear goes out on time", listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"), receipt = 1)), commands)
         assertNull(AgentHub.undoableClear.value)
         assertFalse(DOCS in shown())
 
@@ -758,7 +761,7 @@ class AgentHubTest {
         assertEquals(emptyList<WorkbenchCommand>(), commands)
 
         hub.advance(1)
-        assertEquals(listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"))), commands)
+        assertEquals(listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"), receipt = 1)), commands)
         assertNull("too late to undo", AgentHub.undoableClear.value)
         assertFalse(AgentHub.undoClear("a1"))
         assertEquals("hidden while Orca confirms", listOf("a2"), shown())
@@ -797,7 +800,7 @@ class AgentHubTest {
         assertEquals(UndoableClear("a1", "First"), AgentHub.undoableClear.value)
         hub.advance(3_000) // a1's undo window ends
         assertNull(AgentHub.undoableClear.value)
-        assertEquals(listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"))), commands)
+        assertEquals(listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"), receipt = 1)), commands)
         assertEquals(listOf("a2"), shown())
     }
 
@@ -811,9 +814,9 @@ class AgentHubTest {
         hub.advance(ClearQueue.UNDO_MILLIS)
         assertEquals(1, commands.size)
 
-        send(B, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"))
+        send(B, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable", receipt = 1))
         assertEquals("another Workbench's answer is not about this clear", listOf("a2"), shown())
-        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"))
+        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable", receipt = 1))
         assertEquals(listOf("a1", "a2"), shown())
         assertEquals("showing it again is not news", emptyList<AttentionAction>(), actions)
     }
@@ -976,7 +979,7 @@ class AgentHubTest {
     @Test
     fun withoutAWorkbenchOnTheOwnersServerTheOrbitSelectsTheAgent() {
         val focus = hub.record(AgentHub.focus)
-        val select = hub.record(AgentHub.select)
+        val select = hub.record(AgentHub.pendingSelection)
         val idA1 = HostIds.scope(ORIGIN_A, "a1")
         val idA2 = HostIds.scope(ORIGIN_A, "a2")
         AgentHub.registerSource(A, ORIGIN_A)
@@ -988,20 +991,24 @@ class AgentHubTest {
         workbench("desk", origin = ORIGIN_A)
         assertEquals("no worktree to select", OpenResult.SHOWN_IN_ORBIT, AgentHub.open(idA2, fromWindow = "desk"))
         assertEquals(emptyList<FocusRequest>(), focus)
-        assertEquals(listOf(idA1, idA2), select)
+        assertEquals(listOf(idA1, idA2), select.filterNotNull())
+        assertEquals(idA2, AgentHub.pendingSelection.value)
+        AgentHub.consumeSelection(idA2)
+        assertNull(AgentHub.pendingSelection.value)
     }
 
     @Test
     fun samplesOpenInTheOrbit() {
         val focus = hub.record(AgentHub.focus)
-        val select = hub.record(AgentHub.select)
+        val select = hub.record(AgentHub.pendingSelection)
         workbench("desk", origin = ORIGIN_A, sighted = true, focused = true)
         AgentHub.setDemo(true)
 
         assertEquals(OpenResult.SHOWN_IN_ORBIT, AgentHub.open(CHECKOUT, fromWindow = "desk"))
         assertEquals(OpenResult.UNKNOWN, AgentHub.open("unknown"))
         assertEquals(emptyList<FocusRequest>(), focus)
-        assertEquals(listOf(CHECKOUT), select)
+        assertEquals(listOf(CHECKOUT), select.filterNotNull())
+        assertNull(AgentHub.pendingSelection.value)
     }
 
     @Test
@@ -1084,6 +1091,7 @@ class AgentHubTest {
 
     @Test
     fun anAgentSeenInTheOrbitGetsNoPopUp() {
+        AgentHub.setOrbitVisibleAgents(setOf("a1"))
         val nudges = hub.record(AgentHub.nudges)
         AgentHub.orbitWindowOpened()
         AgentHub.setOrbitInView(true)
@@ -1142,7 +1150,7 @@ class AgentHubTest {
         hub.advance(ClearQueue.UNDO_MILLIS)
         assertEquals(
             "the undo window is 5 s of real time",
-            listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"))),
+            listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("a1"), receipt = 1)),
             commands,
         )
 
@@ -1179,7 +1187,7 @@ class AgentHubTest {
         AgentHub.undoClear(scopedDone)
         AgentHub.clear(scopedDone)
         hub.advance(ClearQueue.UNDO_MILLIS)
-        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"))
+        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable", receipt = 1))
         hub.advance(LinkHealth.STALE_AFTER_MILLIS + 1_000)
         send(A, Bridge.snapshot(*Array(501) { Row("$paneKey-$it", WORKING, title = title, worktreeId = worktree) }))
 
@@ -1377,12 +1385,12 @@ class AgentHubTest {
         hub.advance(ClearQueue.UNDO_MILLIS)
         assertEquals(
             "raw pane key goes only to Host A's WebView",
-            listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("same-pane"))),
+            listOf(WorkbenchCommand(A, WorkbenchCommand.Action.CLEAR, listOf("same-pane"), receipt = 1)),
             commands,
         )
 
         // If Host A refuses its clear, only Host A's agent reappears.
-        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable"))
+        send(A, Bridge.commandResult("agentActivity.clear", ok = false, code = "agent_activity_not_clearable", receipt = 1))
         assertEquals(setOf(idA, idB), shown().toSet())
     }
 

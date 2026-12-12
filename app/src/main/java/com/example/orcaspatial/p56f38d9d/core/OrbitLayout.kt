@@ -1,7 +1,6 @@
 package com.example.orcaspatial.p56f38d9d.core
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -42,8 +41,10 @@ data class OrbSlot(
     val parentId: String? = null,
     /** A worker waiting on the arc: its coordinator, which a dotted tether leads back to. */
     val tetherTo: String? = null,
+    /** A selected background orb moves beside the core, away from the waiting labels. */
+    val docked: Boolean = false,
 ) {
-    val parked: Boolean get() = angularSpeed == 0.0
+    val parked: Boolean get() = band == OrbitLayout.Band.ATTENTION
     val satellite: Boolean get() = parentId != null
 
     fun positionAt(timeSeconds: Double): Vec3 {
@@ -70,7 +71,12 @@ data class RingGuide(val radiusMeters: Float, val heightMeters: Float)
  * Everything the orbit draws: one slot per shown agent, the guide rings under the orbit rings,
  * and the agents left out to keep the scene light (most urgent agents are never left out first).
  */
-data class OrbitPlan(val slots: List<OrbSlot>, val guides: List<RingGuide>, val hidden: List<String>)
+data class OrbitPlan(val slots: List<OrbSlot>, val guides: List<RingGuide>, val hidden: List<String>) {
+    /** Only an explicitly held, currently displayed request can accumulate inspection time. */
+    fun inspected(showingOrbs: Boolean, heldId: String?): Set<String> =
+        if (showingOrbs && heldId != null && slots.any { it.parked && it.agentId == heldId }) setOf(heldId)
+        else emptySet()
+}
 
 /**
  * Deterministic constellation layout for the Agent Orbit volume.
@@ -81,7 +87,7 @@ data class OrbitPlan(val slots: List<OrbSlot>, val guides: List<RingGuide>, val 
  */
 object OrbitLayout {
     enum class Band(val baseRadius: Float, val speedFactor: Double, val tilt: Float, val height: Float) {
-        ATTENTION(baseRadius = 0.20f, speedFactor = 0.0, tilt = 0f, height = 0.07f),
+        ATTENTION(baseRadius = 0.224f, speedFactor = 0.0, tilt = 0f, height = 0.056f),
         ACTIVE(baseRadius = 0.11f, speedFactor = 1.0, tilt = 0.015f, height = 0f),
         RESULTS(baseRadius = 0.17f, speedFactor = 0.45, tilt = -0.02f, height = -0.01f),
         QUIET(baseRadius = 0.23f, speedFactor = 0.22, tilt = 0.025f, height = -0.03f),
@@ -93,7 +99,18 @@ object OrbitLayout {
     const val BASE_ANGULAR_SPEED = 2.0 * PI / 40.0
     const val ORB_SPACING_METERS = 0.085f
     const val RING_GAP_METERS = 0.06f
-    const val ATTENTION_ROW_GAP_METERS = 0.075f
+    // One row only. Vertical room belongs to the labels and the physical orb, not a second row.
+    const val FRONT_LIMIT = 3
+    const val LABEL_TIER_STEP = 0.014f
+    const val DOCK_LABEL_OFFSET = -0.082f
+    const val LABEL_HALF_HEIGHT = 0.030f
+    const val LABEL_WIDTH_DP = 166
+    const val HALF_HEIGHT = 0.25f
+    const val DETAILS_Y = -0.152f
+    const val SUMMARY_Y = -0.071f
+    const val PANEL_Z = 0.237f
+    const val MIN_HIT_RADIUS = 0.03f
+    const val HIT_GAIN = 1.6f
     const val CORE_RADIUS_METERS = 0.045f
     /**
      * Orbs drawn at most. Each orb is several entities, and a shared space has a small entity
@@ -101,12 +118,19 @@ object OrbitLayout {
      */
     const val MAX_ORBS = 24
     private val ORBIT_BANDS = listOf(Band.ACTIVE, Band.RESULTS, Band.QUIET)
-    private const val ATTENTION_ARC_HALF_ANGLE = PI / 3.0
+    private const val ATTENTION_ARC_HALF_ANGLE = 53.0 * PI / 180.0
     private const val MIN_ORB_SCALE = 0.6f
     private const val SATELLITE_SCALE = 0.55f
     private const val MIN_SATELLITE_SCALE = 0.4f
     /** This many satellites fit around one orb before they shrink. */
     private const val ROOMY_SATELLITES = 6
+
+    /** Give the front row two or three targets only when the resized volume can support them. */
+    fun frontLimit(scale: Float): Int = when {
+        scale < 0.55f -> 1
+        scale < 0.8f -> 2
+        else -> FRONT_LIMIT
+    }
 
     fun bandOf(status: AgentStatus): Band = when (OrbVisuals.moodOf(status)) {
         OrbMood.NEEDS_YOU -> Band.ATTENTION
@@ -120,23 +144,23 @@ object OrbitLayout {
         if (agent.id in snoozed && agent.status.needsYou) Band.QUIET else bandOf(agent.status)
 
     /**
-     * Plans every orb slot without a budget. [maxHorizontalRadius] and [maxHalfHeight] are the
+     * Plans the visible slots without a total orb limit, retaining the single attention row. [maxHorizontalRadius] and [maxHalfHeight] are the
      * usable half-extents of the volume (meters); the constellation is scaled down uniformly if it
      * would not fit. Agents in [snoozed] leave the attention arc for the outer ring.
      */
     fun plan(
         agents: List<AgentSummary>,
         maxHorizontalRadius: Float = 0.27f,
-        maxHalfHeight: Float = 0.2f,
+        maxHalfHeight: Float = HALF_HEIGHT,
         snoozed: Set<String> = emptySet(),
     ): List<OrbSlot> = layout(agents, maxHorizontalRadius, maxHalfHeight, snoozed, maxOrbs = Int.MAX_VALUE).slots
 
     /**
      * Plans the whole constellation.
      *
-     * - At most [maxOrbs] agents get an orb, in desktop order (most urgent first), and [keep] (the
-     *   selected agent) always does; the others are listed in [OrbitPlan.hidden].
-     * - The attention arc is in desktop order too: the most urgent orb is straight ahead.
+     * - Budget unsnoozed requests first. Additional requests remain in the full directory and
+     *   [OrbitPlan.hidden]. Selecting one brings it onto the arc without adding a second row.
+     * - Compact mode only draws the arc and the explicitly selected agent.
      * - Places on an orbit ring, and around a coordinator, follow the agent id, never recency: Orca
      *   bumps an agent's recency on every tool call, so ordering by it would swap busy orbs across
      *   the ring. A ring only re-spaces its orbs when its members change.
@@ -148,16 +172,25 @@ object OrbitLayout {
     fun layout(
         agents: List<AgentSummary>,
         maxHorizontalRadius: Float = 0.27f,
-        maxHalfHeight: Float = 0.2f,
+        maxHalfHeight: Float = HALF_HEIGHT,
         snoozed: Set<String> = emptySet(),
         maxOrbs: Int = MAX_ORBS,
         keep: String? = null,
+        frontLimit: Int = FRONT_LIMIT,
+        compact: Boolean = false,
     ): OrbitPlan {
         require(maxHorizontalRadius > CORE_RADIUS_METERS) { "volume too small for the core" }
         require(maxHalfHeight > Band.ATTENTION.height) { "volume too short for the attention arc" }
         require(maxOrbs > 0) { "at least one orb must fit" }
         val ordered = AgentSnapshot(agents, SnapshotSource.NONE, 0L).ordered()
-        val shown = budget(ordered, maxOrbs, keep)
+        require(frontLimit in 1..FRONT_LIMIT)
+        val (requests, background) = ordered.partition { bandOf(it, snoozed) == Band.ATTENTION }
+        val front = budget(requests, min(frontLimit, maxOrbs), keep)
+        val selectedBackground = keep?.let { id -> background.firstOrNull { it.id == id } }
+        val shown = when {
+            compact -> budget(front + listOfNotNull(selectedBackground), maxOrbs, keep)
+            else -> budget(front + background, maxOrbs, keep)
+        }
         val shownById = shown.associateBy { it.id }
         val hidden = ordered.filter { it.id !in shownById }.map { it.id }
 
@@ -170,7 +203,13 @@ object OrbitLayout {
         val asking = shown.filter { bandOf(it, snoozed) == Band.ATTENTION }
         if (asking.isNotEmpty()) slots += attentionSlots(asking, maxHalfHeight, ::coordinatorOf)
 
+        if (compact) {
+            selectedBackground?.takeIf { it.id in shownById }?.let { slots += dock(it, snoozed) }
+            return fitInside(OrbitPlan(slots, emptyList(), hidden), maxHorizontalRadius)
+        }
         // Ring and satellite places come from this stable order, not from recency (see above).
+        // Keep other slots stable when a selection is docked by replacing its planned slot
+        // only after the ordinary layout has been calculated.
         val stable = shown.sortedBy { it.id }
         val satellites = stable.filter { bandOf(it, snoozed) != Band.ATTENTION && coordinatorOf(it) != null }
         satellites.groupBy { coordinatorOf(it)!! }.forEach { (parentId, members) -> slots += satelliteSlots(parentId, members) }
@@ -186,7 +225,20 @@ object OrbitLayout {
             radii.forEach { guides += RingGuide(it, band.height) }
             outer = radii.last()
         }
-        return fitInside(OrbitPlan(slots, guides, hidden), maxHorizontalRadius)
+        val fitted = fitInside(OrbitPlan(slots, guides, hidden), maxHorizontalRadius)
+        if (selectedBackground == null) return fitted
+        val selected = dock(selectedBackground, snoozed, maxHorizontalRadius)
+        return fitted.copy(slots = fitted.slots.map { if (it.agentId == selected.agentId) selected else it })
+    }
+
+    private fun dock(agent: AgentSummary, snoozed: Set<String>, maxRadius: Float = .27f): OrbSlot {
+        val style = if (agent.id in snoozed) OrbVisuals.snoozedStyle() else OrbVisuals.styleOf(agent.status)
+        return OrbSlot(
+            agentId = agent.id, band = bandOf(agent, snoozed), ring = 0,
+            radiusMeters = min(.226f, maxRadius - style.radiusMeters),
+            baseAngle = PI / 3, angularSpeed = 0.0, baseHeightMeters = .010f - style.liftMeters,
+            tiltMeters = 0f, scale = 1f, docked = true,
+        )
     }
 
     /** The first [maxOrbs] agents in desktop order, with [keep] swapped in if it fell outside. */
@@ -236,44 +288,33 @@ object OrbitLayout {
         return result
     }
 
-    /**
-     * Needs-you agents park on rows of a front arc above the orbit planes, most urgent in the
-     * middle of the lowest row. Rows stack upward and are compressed to stay inside
-     * [maxHalfHeight] so they never cross the orbiting rings.
-     */
+    /** Broad, stationary arc with room for a full-sized hit shape and two label tiers. */
     private fun attentionSlots(
         members: List<AgentSummary>,
         maxHalfHeight: Float,
         coordinatorOf: (AgentSummary) -> String?,
     ): List<OrbSlot> {
-        val radius = Band.ATTENTION.baseRadius
-        val perRow = max(1, floor((2 * ATTENTION_ARC_HALF_ANGLE * radius) / ORB_SPACING_METERS).toInt() + 1)
-        val rows = (members.size + perRow - 1) / perRow
-        val ceiling = maxHalfHeight - OrbVisuals.BASE_RADIUS_METERS * 1.5f
-        val rowGap = if (rows <= 1) 0f
-        else min(ATTENTION_ROW_GAP_METERS, max(0f, ceiling - Band.ATTENTION.height) / (rows - 1))
-        val step = ORB_SPACING_METERS / radius.toDouble()
+        val band = Band.ATTENTION
+        val style = OrbVisuals.styleOf(OrbMood.NEEDS_YOU)
+        val height = min(band.height, maxHalfHeight - style.liftMeters - style.radiusMeters)
         return members.mapIndexed { index, agent ->
-            val row = index / perRow
-            val column = index % perRow
-            val inRow = min(perRow, members.size - row * perRow)
-            // Center order: 0, +1, -1, +2, -2 ... keeps the most urgent orb straight ahead.
-            val centered = if (column == 0) 0 else if (column % 2 == 1) (column + 1) / 2 else -(column / 2)
-            val evenShift = if (inRow % 2 == 0) -0.5 else 0.0
+            val angle = when {
+                members.size == 2 -> if (index == 0) -PI / 6.0 else PI / 6.0
+                index == 1 -> ATTENTION_ARC_HALF_ANGLE
+                index == 2 -> -ATTENTION_ARC_HALF_ANGLE
+                else -> 0.0
+            }
             OrbSlot(
                 agentId = agent.id,
-                band = Band.ATTENTION,
-                ring = row,
-                radiusMeters = radius,
-                baseAngle = (centered + evenShift) * step,
+                band = band,
+                ring = 0,
+                radiusMeters = band.baseRadius,
+                baseAngle = angle,
                 angularSpeed = 0.0,
-                baseHeightMeters = Band.ATTENTION.height + row * rowGap,
+                baseHeightMeters = height,
                 tiltMeters = 0f,
-                // Rows squeezed closer than an orb diameter shrink their orbs to avoid overlap.
-                scale = if (rows > 1 && rowGap < ATTENTION_ROW_GAP_METERS) {
-                    max(MIN_ORB_SCALE, rowGap / ATTENTION_ROW_GAP_METERS)
-                } else 1f,
-                labelTier = abs(centered) % 2,
+                scale = 1f,
+                labelTier = if (index == 0) 0 else 1,
                 tetherTo = coordinatorOf(agent),
             )
         }
@@ -312,7 +353,8 @@ object OrbitLayout {
         val factor = available / outermost
         return OrbitPlan(
             slots = plan.slots.map {
-                it.copy(
+                // Changing the number of distant rings must not compress the front row.
+                if (it.parked && it.radiusMeters <= available) it else it.copy(
                     radiusMeters = it.radiusMeters * factor,
                     baseHeightMeters = it.baseHeightMeters * factor,
                     tiltMeters = it.tiltMeters * factor,

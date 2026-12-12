@@ -64,22 +64,24 @@ import com.pico.spatial.ui.design.icons.outlined.Planet
 @Composable
 fun ConnectPage(
     recent: List<SavedServer>,
+    onConnect: (WorkbenchTarget, String?) -> Boolean,
+    onForget: (SavedServer) -> Unit,
+    onPreviewSamples: () -> Unit,
+    modifier: Modifier = Modifier,
     openTabs: List<HostTab> = emptyList(),
     activeTabId: String? = null,
     hostStatuses: Map<String, HostStatus> = emptyMap(),
-    onConnect: (WorkbenchTarget, String?) -> Unit,
     onSelectTab: (String) -> Unit = {},
     onCloseTab: (String) -> Unit = {},
     onOpenInNewWindow: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
-    onForget: (SavedServer) -> Unit,
-    onPreviewSamples: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     // Not rememberSaveable: a pasted pairing link (a long-lived device token) must not end up in
     // the saved instance state.
     var input by remember { mutableStateOf("") }
     var hostName by remember { mutableStateOf("") }
+    var showName by remember { mutableStateOf(false) }
+    var showCli by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<PairingInterpretation.Reason?>(null) }
 
     val managing = openTabs.isNotEmpty()
@@ -89,9 +91,10 @@ fun ConnectPage(
             is PairingInterpretation.Target -> {
                 val label = hostName.trim().takeIf { it.isNotEmpty() }
                 error = null
-                input = ""
-                hostName = ""
-                onConnect(result.target, label)
+                if (onConnect(result.target, label)) {
+                    input = ""
+                    hostName = ""
+                }
             }
             is PairingInterpretation.Rejected -> error = result.reason
         }
@@ -154,8 +157,7 @@ fun ConnectPage(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 StepText("1", stringResource(R.string.connect_step_desktop))
-                StepText("2", stringResource(R.string.connect_step_cli))
-                StepText("3", stringResource(R.string.connect_step_paste))
+                StepText("2", stringResource(R.string.connect_step_paste))
             }
 
             val namePlaceholder = stringResource(R.string.hosts_name_placeholder)
@@ -166,14 +168,6 @@ fun ConnectPage(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    TextField(
-                        value = hostName,
-                        onValueChange = { hostName = it },
-                        modifier = Modifier.width(240.dp).semantics { contentDescription = namePlaceholder },
-                        placeholder = { Text(namePlaceholder) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    )
                     TextField(
                         value = input,
                         onValueChange = {
@@ -193,6 +187,23 @@ fun ConnectPage(
                     }
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SecondaryButton(if (!showName && hostName.isNotBlank()) hostName.take(24) else namePlaceholder) { showName = !showName }
+                SecondaryButton(stringResource(R.string.connect_cli_option)) { showCli = !showCli }
+            }
+            if (showCli) Text(stringResource(R.string.connect_step_cli), style = PicoTheme.typography.bodyMediumMultiline)
+            if (showName) {
+                TextField(
+                    value = hostName,
+                    onValueChange = { hostName = it },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = namePlaceholder },
+                    placeholder = { Text(namePlaceholder) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submit() }),
+                )
+            }
+
             Text(
                 stringResource(R.string.connect_security_note),
                 style = PicoTheme.typography.bodySmall,
@@ -239,6 +250,10 @@ fun ConnectPage(
                 Button(
                     onClick = onPreviewSamples,
                     size = ButtonDefaults.Regular,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PicoTheme.colorScheme.fillSecondary,
+                        contentColor = PicoTheme.colorScheme.labelPrimary,
+                    ),
                     leadingIcon = { Icon(PicoIcons.Outlined.Planet, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 ) {
                     Text(stringResource(R.string.connect_preview_button))
@@ -286,14 +301,10 @@ private fun OpenHostRow(
         },
         trailingContent = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!active) {
-                    Button(onClick = onSwitch, size = ButtonDefaults.Small) {
-                        Text(stringResource(R.string.hosts_switch))
-                    }
-                }
                 Button(onClick = onOpenNewWindow, size = ButtonDefaults.Small) {
                     Text(stringResource(R.string.hosts_open_in_window))
                 }
+                Spacer(Modifier.width(16.dp))
                 Button(onClick = onDisconnect, size = ButtonDefaults.Small) {
                     Text(stringResource(R.string.hosts_disconnect))
                 }

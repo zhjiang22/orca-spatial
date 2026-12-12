@@ -1,0 +1,161 @@
+package com.example.orcaspatial.p56f38d9d.data
+
+import com.example.orcaspatial.p56f38d9d.core.*
+import com.example.orcaspatial.p56f38d9d.core.AgentStatus.*
+import kotlin.math.sqrt
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+// Review probes for cdadc67. Keep these outside CI until the proposed behavior is agreed.
+// The two control tests exercise the existing contract. The other tests state proposed invariants.
+class MrReviewTest {
+    @get:Rule val hub = AgentHubRule()
+    private val origin = "https://example.test"
+
+    private fun attach(src: String, vararg rows: Row) {
+        AgentHub.registerSource(src, origin)
+        AgentHub.onBridgeMessage(src, Bridge.snapshot(*rows))
+    }
+
+    private fun agent(i: Int, status: AgentStatus = WAITING) = AgentSummary("test$i", "Test $i", status)
+
+    @Test fun sameHostFailoverPreservesClearOfTheSameTurn() {
+        val commands = hub.record(AgentHub.commands)
+        val row = Row("a", DONE, clearable = true)
+        attach("one", row)
+        attach("two", row)
+        assertTrue(AgentHub.clear(AgentHub.snapshot.value.agents.single().id))
+        hub.advance(2_500)
+        AgentHub.releaseSource("one")
+        hub.advance(2_500)
+        assertEquals(listOf("two"), commands.map { it.sourceId })
+    }
+
+    @Test fun sameHostFailoverPreservesSnooze() {
+        val row = Row("a", WAITING)
+        attach("one", row)
+        attach("two", row)
+        assertTrue(AgentHub.snooze(AgentHub.snapshot.value.agents.single().id))
+        AgentHub.releaseSource("one")
+        assertTrue(AgentHub.attention.value.single().snoozed)
+    }
+
+    @Test fun cannotCommitOnceHostRevokesClearability() {
+        val commands = hub.record(AgentHub.commands)
+        val row = Row("a", DONE, clearable = true)
+        attach("one", row)
+        assertTrue(AgentHub.clear(AgentHub.snapshot.value.agents.single().id))
+        hub.advance(2_000)
+        AgentHub.onBridgeMessage("one", Bridge.snapshot(row.copy(clearable = false)))
+        hub.advance(3_000)
+        assertEquals(0, commands.size)
+    }
+
+    @Test fun unsnoozedPermissionGetsSlotBeforeSnoozedWork() {
+        val later = (1..24).map { agent(it) }
+        val request = agent(25, PERMISSION)
+        val plan = OrbitLayout.layout(later + request, snoozed = later.mapTo(hashSetOf()) { it.id })
+        assertEquals(listOf(request.id), plan.slots.filter { it.parked }.map { it.agentId })
+    }
+
+    private fun hiddenRequest(inView: Boolean): String {
+        attach("one")
+        AgentHub.orbitWindowOpened()
+        AgentHub.setOrbitInView(inView)
+        // The new request is also outside the four oldest entries of the Workbench rail.
+        val rows = (1..24).map { Row("test$it", WAITING) } +
+            Row("test25", PERMISSION, stateSince = hub.wallNow)
+        AgentHub.onBridgeMessage("one", Bridge.snapshot(*rows.toTypedArray()))
+        val missing = OrbitLayout.layout(AgentHub.snapshot.value.agents).hidden.single()
+        assertTrue(AgentHub.attention.value.take(4).none { it.agentId == missing })
+        return missing
+    }
+
+    @Test fun hiddenRequestCannotBeSeenThroughWindowVisibilityAlone() {
+        val missing = hiddenRequest(inView = true)
+        hub.advance(3_000)
+        assertFalse(AgentHub.attention.value.single { it.agentId == missing }.seen)
+    }
+
+    @Test fun hiddenRequestStillGetsAReminder() {
+        val nudges = hub.record(AgentHub.nudges)
+        hiddenRequest(inView = true)
+        hub.advance(46_000)
+        assertTrue(nudges.any { it.nudge.count >= 1 })
+    }
+
+    @Test fun controlWhenOrbitOutOfViewAllWaitsGetOneMergedReminder() {
+        val nudges = hub.record(AgentHub.nudges)
+        hiddenRequest(inView = false)
+        hub.advance(46_000)
+        assertEquals(listOf(25), nudges.map { it.nudge.count })
+    }
+
+    @Test fun openingFromClosedOrbitStillSelectsOnFirstCollection() {
+        AgentHub.setDemo(true)
+        val agent = AgentHub.snapshot.value.agents.first()
+        assertEquals(OpenResult.SHOWN_IN_ORBIT, AgentHub.open(agent.id))
+        AgentHub.orbitWindowOpened()
+        val selected = hub.record(AgentHub.select)
+        assertEquals(1, selected.size)
+    }
+
+    @Test fun healthySameOriginStandbyPreferredOverFailedStandby() {
+        val row = Row("a", WORKING)
+        attach("one", row)
+        attach("two", row)
+        attach("three", row)
+        AgentHub.onBridgeMessage("two", Bridge.error("stalled"))
+        AgentHub.releaseSource("one")
+        assertTrue(AgentHub.link.value is LiveLinkState.Live)
+    }
+
+    @Test fun dragIntentCannotChangeFromSnoozeToClear() {
+        // Simulate a status update after the last movement and before release.
+        val before = DropRules.hint(0.26f, 0.12f, canSnooze = true, canClear = false)
+        val after = DropRules.decide(0.26f, 0f, 0.12f, canSnooze = false, canClear = true)
+        assertTrue("A gesture showing $before must not commit $after", before == after || after == DropAction.NONE)
+    }
+
+    @Test fun controlOrdinaryClearCanBeUndone() {
+        val commands = hub.record(AgentHub.commands)
+        attach("one", Row("a", DONE, clearable = true))
+        val id = AgentHub.snapshot.value.agents.single().id
+        assertTrue(AgentHub.clear(id))
+        hub.advance(4_999)
+        assertTrue(AgentHub.undoClear(id))
+        hub.advance(2_000)
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun waitingOrbsDoNotIntersect() {
+        val style = OrbVisuals.styleOf(WAITING)
+        val results = mutableListOf<Int>()
+        for (n in listOf(1, 2, 5, 6, 10, 11, 16, 21, 24)) {
+            val slots = OrbitLayout.layout((1..n).map { agent(it) }).slots
+            val centers = slots.map {
+                val p = it.positionAt(0.0)
+                p.copy(y = p.y + style.liftMeters)
+            }
+            val maxLabel = slots.indices.maxOf {
+                centers[it].y + OrbVisuals.LABEL_RISE_METERS + slots[it].labelTier * 0.042f
+            }
+            val distances = slots.indices.flatMap { i ->
+                (0 until i).map { j ->
+                    val a = centers[i]
+                    val b = centers[j]
+                    val x = a.x - b.x
+                    val y = a.y - b.y
+                    val z = a.z - b.z
+                    sqrt(x * x + y * y + z * z)
+                }
+            }
+            val diameter = 2 * slots.first().scale * style.radiusMeters
+            val count = distances.count { it < diameter }
+            println("n=$n maxLabel=$maxLabel diameter=$diameter minDistance=${distances.minOrNull()} pairs=$count")
+            if (count > 0) results += n
+        }
+        assertTrue("Overlapping bodies in fixtures $results", results.isEmpty())
+    }
+}

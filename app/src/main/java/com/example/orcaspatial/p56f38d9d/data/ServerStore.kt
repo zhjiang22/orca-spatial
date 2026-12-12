@@ -1,6 +1,7 @@
 package com.example.orcaspatial.p56f38d9d.data
 
 import android.content.Context
+import androidx.core.content.edit
 import com.example.orcaspatial.p56f38d9d.BuildConfig
 import com.example.orcaspatial.p56f38d9d.core.BundledWeb
 import com.example.orcaspatial.p56f38d9d.core.HostIds
@@ -83,10 +84,12 @@ class ServerStore(context: Context) {
         val payload = JSONObject()
             .put("homes", JSONArray(safe))
             .put("active", active ?: JSONObject.NULL)
-        prefs.edit().putString(KEY_OPEN_HOMES, payload.toString()).apply()
+        prefs.edit { putString(KEY_OPEN_HOMES, payload.toString()) }
     }
 
-    /** Previously open paired hosts for the primary Workbench, or empty if none were saved. */
+    /** An explicitly closed session must not be treated as a pre-tabs installation. */
+    fun hasSavedOpenHomes(): Boolean = prefs.contains(KEY_OPEN_HOMES)
+
     fun openHomes(): OpenHomes {
         val raw = prefs.getString(KEY_OPEN_HOMES, null) ?: return OpenHomes(emptyList(), null)
         return runCatching {
@@ -109,7 +112,7 @@ class ServerStore(context: Context) {
             if (server.name != null) obj.put("name", server.name)
             array.put(obj)
         }
-        prefs.edit().putString(KEY_RECENT, array.toString()).apply()
+        prefs.edit { putString(KEY_RECENT, array.toString()) }
     }
 
     private fun cleanName(name: String?): String? = name?.trim()?.take(MAX_NAME_CHARS)?.takeIf { it.isNotEmpty() }

@@ -25,7 +25,7 @@ sealed interface BridgeMessage {
      */
     data class Failure(val message: String, val code: String = BridgeProtocol.UNKNOWN_ERROR) : BridgeMessage
     /** Outcome of a command the headset sent (clear, mark read); carries no pane keys. */
-    data class Command(val method: String, val ok: Boolean, val code: String?) : BridgeMessage
+    data class Command(val method: String, val ok: Boolean, val code: String?, val receipt: Long? = null) : BridgeMessage
     /**
      * The user asked to add another remote host inside Orca Web's UI. Orca Web's own web client
      * holds only a single server and would overwrite the current one; the bridge hands off the
@@ -90,13 +90,20 @@ object BridgeProtocol {
                 )
             }
             "orca-spatial/command" -> BridgeMessage.Command(
-                method = obj.optString("method").take(80),
+                method = commandMethod(obj.optString("method")),
                 ok = obj.optBoolean("ok", false),
                 code = obj.optStringOrNull("code")?.takeIf { CODE.matches(it) },
+                receipt = obj.optLong("receipt", 0L).takeIf { it > 0L },
             )
             "orca-spatial/add-host" -> parseAddHost(obj)
             else -> null
         }
+    }
+
+    /** Only known command names may reach diagnostics or command-result handling. */
+    fun commandMethod(value: String): String = when (value) {
+        "agentActivity.clear", "agentActivity.setRead" -> value
+        else -> "unknown"
     }
 
     /** Parses an add-host handoff from Orca Web; accepts only valid pairing targets. */
