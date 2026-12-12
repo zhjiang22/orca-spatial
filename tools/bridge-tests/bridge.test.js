@@ -368,6 +368,24 @@ test('clearAgents and markRead check their keys and report the outcome without t
   assert.ok(page.reads().length > readsBefore, 'a command is followed by a re-read');
 });
 
+test('concurrent clears carry only local receipts back, even when replies arrive out of order', async () => {
+  const host = orcaHost([]);
+  const responses = [];
+  host.handlers['agentActivity.clear'] = () => new Promise((resolve) => responses.push(resolve));
+  const page = createPage(host.handlers);
+  await page.advance(BOOT_MS);
+  const first = page.api().clearAgents(['test-one'], 7);
+  const second = page.api().clearAgents(['test-two'], 8);
+  responses[1]({ ok: true, result: {} });
+  await second;
+  responses[0]({ ok: false, error: { code: 'denied' } });
+  await first;
+  assert.deepEqual(page.callsTo('agentActivity.clear').map(c => c.params),
+    [{ paneKeys: ['test-one'] }, { paneKeys: ['test-two'] }]);
+  assert.deepEqual(page.messages('command').map(m => [m.receipt, m.ok]), [[8, true], [7, false]]);
+  assert.ok(page.texts('command').every(t => !t.includes('test-')));
+});
+
 test('focusWorktree keeps its contract: true once the row is pressed, false otherwise', async () => {
   const events = [];
   const card = {

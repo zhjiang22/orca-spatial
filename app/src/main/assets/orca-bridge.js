@@ -744,14 +744,21 @@
   }
 
   /** Runs one Activity command and reports only whether it worked (never the keys). */
-  function activityCommand(method, params) {
+  function activityCommand(method, params, receipt) {
+    // Local transport metadata. Only pane keys go to agentActivity.clear. A late result cannot
+    // reject a different clear, even if the same pane was cleared a second time after a timeout.
+    function report(ok, code) {
+      var result = { type: 'orca-spatial/command', method: method, ok: ok, code: code };
+      if (Number.isSafeInteger(receipt) && receipt > 0) result.receipt = receipt;
+      post(result);
+    }
     return call(method, params).then(function (envelope) {
       var ok = !!(envelope && envelope.ok === true);
-      post({ type: 'orca-spatial/command', method: method, ok: ok, code: ok ? null : errorCode(envelope && envelope.error && envelope.error.code, null) });
+      report(ok, ok ? null : errorCode(envelope && envelope.error && envelope.error.code, null));
       scheduleRefresh();
       return ok;
     }).catch(function () {
-      post({ type: 'orca-spatial/command', method: method, ok: false, code: null });
+      report(false, null);
       return false;
     });
   }
@@ -772,9 +779,9 @@
       return true;
     },
     /** Clears finished agents from Orca's Agents list, like its "Clear" action. */
-    clearAgents: function (keys) {
+    clearAgents: function (keys, receipt) {
       var k = paneKeys(keys);
-      return k ? activityCommand('agentActivity.clear', { paneKeys: k }) : false;
+      return k ? activityCommand('agentActivity.clear', { paneKeys: k }, receipt) : false;
     },
     /** Marks agents read in Orca (up to the turn the headset showed, when known). */
     markRead: function (keys, upToTimestamp) {

@@ -47,6 +47,8 @@ class LinkHealth(private val staleAfterMillis: Long = STALE_AFTER_MILLIS) {
         return if (now - state.aliveAt > staleAfterMillis) Verdict.Stale else Verdict.Live
     }
 
+    fun lastAlive(source: String): Long = sources[source]?.aliveAt ?: Long.MIN_VALUE
+
     /** Forgets every source not in [current] (Workbenches closed or released). */
     fun retain(current: Set<String>) {
         sources.keys.retainAll(current)
@@ -67,5 +69,7 @@ class LinkHealth(private val staleAfterMillis: Long = STALE_AFTER_MILLIS) {
 
         /** Degraded-link message for a stale link (failed links carry the bridge's error code). */
         const val STALE = "stale"
+        /** A backup has not yet confirmed the snapshot retained from its predecessor. */
+        const val VERIFYING = "awaiting_snapshot"
     }
 }

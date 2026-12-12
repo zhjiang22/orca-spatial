@@ -45,8 +45,22 @@ class AttentionPolicyTest {
 
     private fun agents(ids: List<String>, status: AgentStatus) = ids.map { agent(it, status) }.toTypedArray()
 
-    private fun reminder(agentId: String?, count: Int = 1) =
-        Chime(AttentionCue.NEEDS_YOU, agentId, count, config.reminderVolume, reminder = true)
+    private fun reminder(agentId: String?, count: Int = 1, members: Set<String> = setOfNotNull(agentId)) =
+        Chime(AttentionCue.NEEDS_YOU, agentId, count, config.reminderVolume, reminder = true, members = members)
+
+    @Test
+    fun mergedChimeMembersExcludeHistoricalWaitsAndResults() {
+        for (status in listOf(AgentStatus.WAITING, AgentStatus.DONE)) {
+            val rig = Rig()
+            val historical = agent("historical", status)
+            rig.snapshot(0, historical, agent("a", AgentStatus.WORKING), agent("b", AgentStatus.WORKING))
+            val chime = rig.snapshot(1_000, historical, agent("a", status), agent("b", status))
+                .filterIsInstance<Chime>().single()
+            assertEquals(setOf("a", "b"), chime.members)
+            assertNull(chime.agentId)
+            assertEquals(2, chime.count)
+        }
+    }
 
     @Test
     fun aNewWaitingAgentFlashesAndChimesOnceFromItsOrb() {
@@ -204,6 +218,18 @@ class AttentionPolicyTest {
     }
 
     @Test
+    fun aFastHostClockDoesNotMoveTheIdentityOfAnOpenReminder() {
+        val rig = Rig()
+        rig.snapshot(0, agent("a", AgentStatus.WORKING))
+        val request = agent("a", AgentStatus.PERMISSION, stateSince = 58_000)
+        rig.snapshot(1_000, request)
+        val nudge = rig.tick(46_000).filterIsInstance<Nudge>().single()
+        rig.snapshot(48_000, request)
+        assertEquals(1_000L, rig.policy.item("a")!!.since)
+        assertEquals("a", NudgeTargets.resolve(nudge, rig.policy.items)?.agentId)
+    }
+
+    @Test
     fun aSteadyOrMissingStateClockLeavesTheRequestAsItWas() {
         val rig = Rig()
         rig.snapshot(0, agent("a", AgentStatus.WORKING, stateSince = 1), agent("b", AgentStatus.WORKING))
@@ -306,13 +332,13 @@ class AttentionPolicyTest {
             val ids = listOf("a", "b", "c", "d", "e")
             rig.snapshot(0, *agents(ids, AgentStatus.WORKING))
             val first = rig.snapshot(1_000, *agents(ids, AgentStatus.PERMISSION))
-            assertEquals(Chime(AttentionCue.NEEDS_YOU, null, 5, 1f, reminder = false), first.filterIsInstance<Chime>().single())
+            assertEquals(Chime(AttentionCue.NEEDS_YOU, null, 5, 1f, reminder = false, members = ids.toSet()), first.filterIsInstance<Chime>().single())
             assertEquals(
                 "merge window $window",
                 listOf(
-                    46_000L to Nudge("a", "Agent a", 1_000, count = 5),
-                    181_000L to reminder(null, count = 5),
-                    361_000L to reminder(null, count = 5),
+                    46_000L to Nudge("a", "Agent a", 1_000, count = 5, requests = ids.associateWith { 1_000L }),
+                    181_000L to reminder(null, count = 5, members = ids.toSet()),
+                    361_000L to reminder(null, count = 5, members = ids.toSet()),
                 ),
                 rig.runTimed(1_000, 1_000 + 20 * 60_000),
             )
@@ -328,9 +354,9 @@ class AttentionPolicyTest {
         // The headset slept for two hours, so every step came due at once. This tick used to
         // return [Nudge, Chime, Nudge, Nudge], followed by a chime every 2 s.
         val wake = 1_000 + 2 * 60 * 60_000L
-        assertEquals(listOf(Nudge("a", "Agent a", 1_000, count = 3), reminder(null, count = 3)), rig.tick(wake))
+        assertEquals(listOf(Nudge("a", "Agent a", 1_000, count = 3, requests = ids.associateWith { 1_000L }), reminder(null, count = 3, members = ids.toSet())), rig.tick(wake))
         assertEquals(
-            listOf(wake + config.insistRepeatMillis to reminder(null, count = 3)),
+            listOf(wake + config.insistRepeatMillis to reminder(null, count = 3, members = ids.toSet())),
             rig.runTimed(wake, wake + 20 * 60_000),
         )
     }
@@ -348,9 +374,10 @@ class AttentionPolicyTest {
         // The pop-up names the agent that has waited longest and opens it.
         assertEquals(
             listOf(
-                46_000L to Nudge("e", "Agent e", 1_000, count = 5),
-                181_000L to reminder(null, count = 5),
-                361_000L to reminder(null, count = 5),
+                46_000L to Nudge("e", "Agent e", 1_000, count = 5,
+                    requests = order.mapIndexed { i, id -> id to (i + 1) * 1_000L }.toMap()),
+                181_000L to reminder(null, count = 5, members = order.toSet()),
+                361_000L to reminder(null, count = 5, members = order.toSet()),
             ),
             rig.runTimed(5_000, 20 * 60_000),
         )
@@ -384,7 +411,34 @@ class AttentionPolicyTest {
         // Another agent chimes half a second before the reminders of a and b are due.
         rig.snapshot(180_500, agent("a", AgentStatus.WAITING), agent("b", AgentStatus.WAITING), agent("c", AgentStatus.PERMISSION))
         val chimes = rig.runTimed(180_000, 200_000).filter { it.second is Chime }
-        assertEquals(listOf(183_000L to reminder(null, count = 2)), chimes)
+        assertEquals(listOf(183_000L to reminder(null, count = 2, members = setOf("a", "b"))), chimes)
+    }
+
+    @Test
+    fun nudgeCarriesOnlyTheExactMergedRounds() {
+        val rig = Rig()
+        val ids = listOf("a", "b", "later", "handled", "muted", "snoozed")
+        rig.snapshot(0, *agents(ids, AgentStatus.WORKING))
+        fun rows(bWaiting: Boolean, laterWaiting: Boolean) = ids.map { id ->
+            val waits = when (id) {
+                "b" -> bWaiting
+                "later" -> laterWaiting
+                else -> true
+            }
+            agent(id, if (waits) AgentStatus.WAITING else AgentStatus.WORKING).copy(muted = id == "muted")
+        }.toTypedArray()
+        rig.snapshot(1_000, *rows(false, false))
+        rig.policy.acknowledge("handled")
+        rig.policy.snooze("snoozed", 1_000)
+        rig.snapshot(11_000, *rows(true, false))
+        rig.snapshot(40_000, *rows(true, true))
+        val nudge = rig.tick(46_000).filterIsInstance<Nudge>().single()
+        assertEquals(mapOf("a" to 1_000L, "b" to 11_000L), nudge.requests)
+        assertEquals(nudge.requests.size, nudge.count)
+        // The captured batch stays unchanged after a later snapshot and user action.
+        rig.policy.acknowledge("a")
+        rig.snapshot(47_000, *rows(true, true))
+        assertEquals(mapOf("a" to 1_000L, "b" to 11_000L), nudge.requests)
     }
 
     @Test

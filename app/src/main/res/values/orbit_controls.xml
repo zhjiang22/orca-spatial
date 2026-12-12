@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="orbit_all_title">All agents</string>
+    <string name="orbit_all_count">All %1$d</string>
+    <string name="orbit_list_open">View all agents</string>
+    <string name="orbit_show_details">Let go to see details</string>
+    <string name="orbit_clear_failed">Couldn’t confirm removal. The agent is back in the list.</string>
+    <string name="orbit_undo_pending">Removed %1$s · Undo within 5 seconds</string>
+    <string name="orbit_selected">Selected</string>
+    <string name="orbit_rotate_left">Rotate left</string>
+    <string name="orbit_rotate_right">Rotate right</string>
+    <string name="orbit_reset">Reset rotation</string>
+    <string name="orbit_guide">Orbit guide</string>
+    <string name="orbit_guide_1">Select an orb for details. Drag it to the core to open its workspace.</string>
+    <string name="orbit_guide_sample">Select an orb or drag it to the core to see details. Sample agents stay on this device.</string>
+    <string name="orbit_guide_2">Drag a waiting orb outward to snooze for 10 min. Drag a finished orb outward to clear it. You have 5 seconds to undo.</string>
+    <string name="orbit_guide_3">Drag the core to rotate. Open All agents for requests that don’t fit on the arc.</string>
+    <string name="orbit_samples_short">Samples</string>
+    <string name="orbit_disconnected_hint">Agent status is unavailable. Check the host in the Workbench.</string>
+    <string name="orbit_earlier">Last waiting count %1$d</string>
+    <string name="orbit_current">Waiting %1$d</string>
+    <string name="orbit_unshown">Hidden %1$d</string>
+    <string name="orbit_workbench_waiting">Waiting and snoozed</string>
+    <string name="orbit_back_list">Back to list</string>
+    <string name="orbit_empty_requests">No pending requests</string>
+    <string name="orbit_drop_options">Move to the core or drag out to snooze</string>
+    <string name="orbit_drop_options_clear">Move to the core or drag out to clear</string>
+    <string name="orbit_drop_options_open">Drag to the core to open or inspect</string>
+    <string name="connect_cli_option">Pair from a terminal</string>
+    <string name="orbit_rotate_mode">Rotate orbit</string>
+    <string name="orbit_rotate_done">Done</string>
+    <string name="orbit_compact_open">Open</string>
+    <string name="orbit_compact_clear">Clear</string>
+    <string name="orbit_compact_later">Snooze 10 min</string>
+    <string name="orbit_reply">Reply</string>
+    <string name="orbit_permission">Permission</string>
+</resources>

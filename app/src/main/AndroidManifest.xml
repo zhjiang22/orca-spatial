@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Orca Web is served by the paired Orca runtime over the LAN / tailnet. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -18,8 +17,7 @@
         android:roundIcon="@mipmap/ic_spatial_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.OrcaSpatialTheme"
-        android:networkSecurityConfig="@xml/network_security_config"
-        tools:targetApi="31">
+        android:networkSecurityConfig="@xml/network_security_config">
 
         <!-- configChanges: resizing the window or connecting a Bluetooth keyboard must not recreate
              the Activity, which would destroy the WebView and reload Orca Web. -->

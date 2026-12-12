@@ -17,11 +17,16 @@ import com.example.orcaspatial.p56f38d9d.core.MutableVec3
 import com.example.orcaspatial.p56f38d9d.core.OrbColor
 import com.example.orcaspatial.p56f38d9d.core.OrbMood
 import com.example.orcaspatial.p56f38d9d.core.OrbSlot
-import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
 import com.example.orcaspatial.p56f38d9d.core.OrbStyle
 import com.example.orcaspatial.p56f38d9d.core.OrbVisuals
+import com.example.orcaspatial.p56f38d9d.core.OrbitChimeBuffer
+import com.example.orcaspatial.p56f38d9d.core.OrbitDragIntent
 import com.example.orcaspatial.p56f38d9d.core.OrbitLayout
 import com.example.orcaspatial.p56f38d9d.core.OrbitMotion
+import com.example.orcaspatial.p56f38d9d.core.OrbitPlan
+import com.example.orcaspatial.p56f38d9d.core.OrbitPublicIds
+import com.example.orcaspatial.p56f38d9d.core.OrbitRotation
+import com.example.orcaspatial.p56f38d9d.core.OrbitTurn
 import com.example.orcaspatial.p56f38d9d.core.RingGuide
 import com.example.orcaspatial.p56f38d9d.core.SnapshotSource
 import com.pico.spatial.core.container.SpatialViewContent
@@ -550,8 +555,10 @@ class OrbitScene {
         var offersSnooze: Boolean = false,
         /** Whether the published accessibility actions include "clear from the list". */
         var offersClear: Boolean = false,
+        var offersOpen: Boolean = false,
         /** Tilted red ring a failed agent wears (shape, not only colour, says "failed"). */
         var failRing: Entity? = null,
+        var selectionRing: Entity? = null,
         /** Core scale the hit sphere was sized for. */
         var hitScale: Float = 1f,
         /** Halo brightness: finished turns nobody has read yet glow a little brighter. */
@@ -561,10 +568,10 @@ class OrbitScene {
     )
 
     /** One cue that arrived before its orb existed (the snapshot and the cue race). */
-    private class PendingCue(val agentId: String, val flash: AttentionCue?, val chime: AttentionCue?, val volume: Float, val at: Double)
+    private class PendingCue(val agentId: String, val flash: AttentionCue, val at: Double)
 
     private sealed interface Drag {
-        class OrbDrag(val agentId: String, val start: Vector3, val velocity: DragVelocity) : Drag {
+        class OrbDrag(val agentId: String, val start: Vector3, val velocity: DragVelocity, val intent: OrbitDragIntent) : Drag {
             var hint: DropHint? = null
         }
         class SpinDrag : Drag {
@@ -580,12 +587,17 @@ class OrbitScene {
     private var attention: Entity? = null
     private val orbs = LinkedHashMap<String, Orb>()
     private val hitIds = HashMap<Long, String>()
+    private var sheetPanel: Entity? = null
     private var detailsPanel: Entity? = null
     private var messagePanel: Entity? = null
     private var coreLabel: Entity? = null
     private var fitScale = 1f
     private var drag: Drag? = null
     private val pending = ArrayList<PendingCue>()
+    private val chimeBuffer = OrbitChimeBuffer()
+    /** Current authority, supplied by the window; scene snapshots are only render state. */
+    var currentAudioAgents: () -> List<AgentSummary> = { emptyList() }
+    var currentAudioSuppressed: () -> Set<String> = { emptySet() }
     /** Agents the current plan does not draw (orb budget, compact volume): their cues use the core. */
     private var undrawn: Set<String> = emptySet()
     private val players = ArrayList<AudioPlayerController>()
@@ -621,6 +633,19 @@ class OrbitScene {
     /** Localized (label, value) for the Orca core summary. */
     var describeCore: (AgentSnapshot) -> Pair<String, String> = { "Orca" to "${it.agents.size}" }
     /** Localized labels of the orb's actions. */
+    var canOpenAgent: (AgentSummary) -> Boolean = { false }
+    /** The hub may already have a newer snapshot than the last frame of the scene. */
+    var currentAgent: (String) -> AgentSummary? = { agentsById[it] }
+    var currentSnoozed: (String) -> Boolean = { attentionById[it]?.snoozed == true }
+    private var browsing = false
+    var quiet: Boolean = false
+        set(value) {
+            field = value
+            if (value) chimeBuffer.clear()
+        }
+    var rotateLeftLabel: String = "Rotate left"
+    var rotateRightLabel: String = "Rotate right"
+    var resetRotationLabel: String = "Reset rotation"
     var openActionLabel: String = "Open in Workbench"
     var selectActionLabel: String = "Select"
     var snoozeActionLabel: String = "Remind me later"
@@ -630,12 +655,14 @@ class OrbitScene {
     var onSnoozeAgent: (String) -> Boolean = { false }
     /** Called when what letting go would do changes while an orb is held. */
     var onDropHint: (DropHint?) -> Unit = {}
+    var onHeldAgent: (String?) -> Unit = {}
     /**
      * Which side of the volume the user looks from. Drops are judged the way the user sees them:
      * in the plane facing them, so pushing an orb "into" the core needs no precise depth.
      */
     var viewpoint: ViewPoint = ViewPoint.Front
         set(value) {
+            if (field != value) cancelDrag()
             field = value
             // The arc, the details panel and the hints turn to the user's side of the volume.
             val yaw = yawFor(value)
@@ -705,6 +732,7 @@ class OrbitScene {
     /** Scale of the whole constellation; follows the volume when the user resizes it. */
     fun setFitScale(scale: Float) {
         if (scale == fitScale) return
+        cancelDrag()
         fitScale = scale
         root?.transform()?.setScaleVector(Vector3(scale))
     }
@@ -730,7 +758,6 @@ class OrbitScene {
             setDepthWrite(false)
         }
         val glow = ModelEntity(MeshResource.createSphere(OrbitLayout.CORE_RADIUS_METERS * 1.7f), glowMaterial).apply { transform() }
-        core.components.set(AccessibilityComponent(label = "Orca", value = "").apply { isAccessibilityElement = true })
         // A turntable handle: drag the core to spin the constellation.
         core.components.set(InteractableComponent())
         core.components.set(HoverEffectComponent())
@@ -751,8 +778,33 @@ class OrbitScene {
         parent.addChild(glow)
         coreEntity = core
         coreState = state
-        // The core summarizes the constellation; it publishes no actions of its own.
-        content.setAccessibilityActions(core, ORBIT_CORE_SEMANTIC_ID) {}
+        publishCoreSemantics(content, core)
+    }
+
+    private fun publishCoreSemantics(content: SpatialViewContent, core: Entity) {
+        core.components.set(AccessibilityComponent(label = "Orca", value = "").apply { isAccessibilityElement = true })
+        content.setAccessibilityActions(core, ORBIT_CORE_SEMANTIC_ID) {
+            customActions = listOf(
+                CustomAccessibilityAction(rotateLeftLabel) { rotateStep(-30f); true },
+                CustomAccessibilityAction(rotateRightLabel) { rotateStep(30f); true },
+                CustomAccessibilityAction(resetRotationLabel) { resetRotation(); true },
+            )
+        }
+    }
+
+    fun rotateStep(degrees: Float) {
+        cancelDrag()
+        spinState?.velocity = 0f
+        rotateBy(degrees)
+    }
+
+    private fun rotateBy(degrees: Float) {
+        spinState?.let { it.degrees = (it.degrees + degrees) % 360f }
+    }
+
+    fun resetRotation() {
+        cancelDrag()
+        spinState?.let { it.degrees = 0f; it.velocity = 0f }
     }
 
     /**
@@ -794,7 +846,10 @@ class OrbitScene {
         selectedId: String?,
         waiting: Map<String, AttentionItem>,
         plan: OrbitPlan,
+        showSheet: Boolean,
     ) {
+        val pageChanged = browsing != showSheet
+        browsing = showSheet
         undrawn = plan.hidden.toHashSet()
         val sceneRoot = root ?: return
         val spinRoot = spin ?: return
@@ -808,12 +863,24 @@ class OrbitScene {
         gone.forEach { id -> orbs.remove(id)?.let { retireOrb(it) } }
         agentsById.clear()
         agentsById.putAll(present)
+        (drag as? Drag.OrbDrag)?.let { if (!validDrag(it)) cancelDrag() }
         updateGuides(plan.guides)
-        val shown = AgentSnapshot(agents, SnapshotSource.NONE, 0L)
+        if (pageChanged) {
+            coreEntity?.let { core ->
+                core.enabled = !browsing
+                if (browsing) {
+                    content.clearAccessibilityActions(core)
+                    core.components.remove(AccessibilityComponent::class.java)
+                } else publishCoreSemantics(content, core)
+            }
+            coreState?.glow?.enabled = !browsing
+            spinRoot.enabled = !browsing
+            OrbitEntities.changed()
+        }
         coreEntity?.components?.get(AccessibilityComponent::class.java)?.let { a11y ->
-            val (label, value) = describeCore(shown)
-            a11y.label = label
-            a11y.value = value
+            val (label, value) = describeCore(AgentSnapshot(agents, SnapshotSource.NONE, 0L))
+            if (a11y.label != label) a11y.label = label
+            if (a11y.value != value) a11y.value = value
         }
         val asking = agents.count { it.status.needsYou && it.id !in snoozed }
         val failed = agents.count { OrbVisuals.moodOf(it.status) == OrbMood.FAILED }
@@ -831,6 +898,7 @@ class OrbitScene {
                 // is on screen and let it fly to its new slot instead of jumping.
                 moveToFrame(orb, frame)
             }
+            if (orb.root.selfEnabled == browsing) orb.root.enabled = !browsing
             orb.component.slot = slot
             orb.label?.transform()?.setPosition(labelOffset(slot))
             orb.component.style = style
@@ -851,9 +919,16 @@ class OrbitScene {
             }
             val offersSnooze = agent.status.needsYou && !isSnoozed
             val offersClear = canClearAgent(agent)
-            if (orb.offersSnooze != offersSnooze || orb.offersClear != offersClear) {
+            if (browsing && orb.core.components.has(AccessibilityComponent::class.java)) {
+                // The foreground sheet owns interaction. Keep models alive, without invisible
+                // duplicate actions in the accessibility tree or input hitting the scene behind it.
+                content.clearAccessibilityActions(orb.core)
+                orb.core.components.remove(AccessibilityComponent::class.java)
+            } else if (!browsing && (pageChanged || orb.offersSnooze != offersSnooze ||
+                    orb.offersClear != offersClear || orb.offersOpen != canOpen(agent))) {
                 orb.offersSnooze = offersSnooze
                 orb.offersClear = offersClear
+                orb.offersOpen = canOpen(agent)
                 publishOrbSemantics(content, orb.core, agent, offersSnooze, offersClear)
             }
             val keepsAsking = waiting[agent.id]?.escalated == true
@@ -862,6 +937,11 @@ class OrbitScene {
                 orb.component.rippleColor = OrbVisuals.styleOf(OrbMood.NEEDS_YOU).color
             }
             orb.component.ripplePeriod = if (keepsAsking) RIPPLE_PERIOD_SECONDS else 0.0
+            if (orb.component.selected) {
+                ensureSelectionRing(orb).let { if (!it.selfEnabled) it.enabled = true }
+            } else {
+                orb.selectionRing?.let { if (it.selfEnabled) it.enabled = false }
+            }
             val showsFailure = !isSnoozed && OrbVisuals.moodOf(agent.status) == OrbMood.FAILED
             if (showsFailure) {
                 ensureFailRing(orb).let { if (!it.selfEnabled) it.enabled = true }
@@ -870,6 +950,10 @@ class OrbitScene {
             }
         }
         updateTethers(plan.slots, sceneRoot)
+        // Tethers live directly under the scene root, outside the disabled orbit subtrees.
+        for ((_, tether) in tethers.values) {
+            if (tether.selfEnabled == browsing) tether.enabled = !browsing
+        }
         replayPending()
     }
 
@@ -877,7 +961,7 @@ class OrbitScene {
     private fun frameFor(slot: OrbSlot?): Entity? = when {
         slot == null -> spin
         slot.parentId != null -> orbs[slot.parentId]?.root ?: spin
-        slot.band == OrbitLayout.Band.ATTENTION -> attention
+        slot.parked || slot.docked -> attention
         else -> spin
     }
 
@@ -889,7 +973,7 @@ class OrbitScene {
         val coreMesh = sharedSphere(orbMesh, OrbVisuals.BASE_RADIUS_METERS).also { orbMesh = it }
         val glowMesh = sharedSphere(haloMesh, OrbVisuals.BASE_RADIUS_METERS * 1.9f).also { haloMesh = it }
         val core = ModelEntity(coreMesh, coreMaterial).apply {
-            setName(HIT_PREFIX + agent.id)
+            setName(HIT_PREFIX + OrbitPublicIds.forAgent(agent.id))
             components.set(InteractableComponent())
             components.set(HoverEffectComponent())
             // A generous hit sphere: small orbs at arm's length are hard to target precisely.
@@ -922,18 +1006,18 @@ class OrbitScene {
         hitIds[core.id] = agent.id
         val offersSnooze = agent.status.needsYou && attentionById[agent.id]?.snoozed != true
         val offersClear = canClearAgent(agent)
-        publishOrbSemantics(content, core, agent, offersSnooze, offersClear)
+        if (!browsing) publishOrbSemantics(content, core, agent, offersSnooze, offersClear)
         val orb = Orb(
             root, core, coreMaterial, haloMaterial, component, style.color,
-            offersSnooze = offersSnooze, offersClear = offersClear, hitScale = initialScale,
+            offersSnooze = offersSnooze, offersClear = offersClear, offersOpen = canOpen(agent), hitScale = initialScale,
         )
         applyColor(orb, style.color)
         return orb
     }
 
-    /** Hit sphere radius in the orb's own units, never below [MIN_HIT_RADIUS] in the scene. */
+    /** Hit sphere radius in the orb's own units, never below [OrbitLayout.MIN_HIT_RADIUS] in the scene. */
     private fun hitRadius(coreScale: Float): Float =
-        max(OrbVisuals.BASE_RADIUS_METERS * 1.6f, MIN_HIT_RADIUS / coreScale.coerceAtLeast(0.1f))
+        max(OrbVisuals.BASE_RADIUS_METERS * OrbitLayout.HIT_GAIN, OrbitLayout.MIN_HIT_RADIUS / coreScale.coerceAtLeast(0.1f))
 
     /** Re-sizes the hit sphere when the orb's scale changed a lot (crowding, becoming a satellite). */
     private fun updateHitRadius(orb: Orb, coreScale: Float) {
@@ -965,17 +1049,22 @@ class OrbitScene {
                 true
             }
             customActions = listOfNotNull(
-                CustomAccessibilityAction(openActionLabel) {
+                if (canOpen(agent)) CustomAccessibilityAction(openActionLabel) {
                     val known = agentsById[agentId]
-                    if (known?.worktreeId != null) {
+                    if (known != null && canOpen(known)) {
                         onOpenAgent(agentId)
                         true
                     } else {
                         false
                     }
-                },
+                } else null,
                 if (offersSnooze) CustomAccessibilityAction(snoozeActionLabel) { onSnoozeAgent(agentId) } else null,
-                if (offersClear) CustomAccessibilityAction(clearActionLabel) { onClearAgent(agentId) } else null,
+                if (offersClear) CustomAccessibilityAction(clearActionLabel) {
+                    val current = currentAgent(agentId)
+                    val shown = agentsById[agentId]
+                    !browsing && current != null && shown != null && OrbitTurn.of(current) == OrbitTurn.of(shown) &&
+                        canClearAgent(current) && onClearAgent(agentId)
+                } else null,
             )
         }
     }
@@ -1014,13 +1103,33 @@ class OrbitScene {
         return holder
     }
 
+    /** Shared geometry only. Materials and look-at transforms belong to their own orb. */
+    private fun indicatorMesh(): MeshResource =
+        failRingMesh?.takeIf { it.valid }
+            ?: MeshResource.createTorus(FAIL_RING_RADIUS + FAIL_RING_HALF_WIDTH, FAIL_RING_RADIUS - FAIL_RING_HALF_WIDTH)
+                .also { it.toGlobal(); failRingMesh = it }
+
+    /** Decorative outline of the existing accessible target, without its own input or actions. */
+    private fun ensureSelectionRing(orb: Orb): Entity {
+        orb.selectionRing?.let { return it }
+        val material = UnlitMaterial.create(BlendingMode.OPAQUE).apply { setBaseColor(Color4(.92f, .98f, 1f, 1f)) }
+        val ring = ModelEntity(indicatorMesh(), material).apply {
+            transform().setEulerAngles(EulerAngles(90f, 0f, 0f))
+        }
+        val holder = Entity().apply {
+            transform().setScaleVector(Vector3(OrbVisuals.OUTLINE_SCALE))
+            addChild(ring)
+        }
+        faceViewer(holder)
+        orb.core.addChild(holder)
+        orb.selectionRing = holder
+        return holder
+    }
+
     /** The tilted red ring of a failed agent, created on first use. */
     private fun ensureFailRing(orb: Orb): Entity {
         orb.failRing?.let { return it }
-        val mesh = failRingMesh?.takeIf { it.valid }
-            ?: MeshResource.createTorus(FAIL_RING_RADIUS + FAIL_RING_HALF_WIDTH, FAIL_RING_RADIUS - FAIL_RING_HALF_WIDTH)
-                .also { it.toGlobal() }
-                .also { failRingMesh = it }
+        val mesh = indicatorMesh()
         // Its own material, owned (and released) by the ring.
         val material = UnlitMaterial.create(BlendingMode.OPAQUE).apply { setBaseColor(FAIL_RING_COLOR) }
         // Tilted like a small planet's ring; a child of the core so it scales with the orb.
@@ -1134,6 +1243,7 @@ class OrbitScene {
         orb.component.label = null
         if ((drag as? Drag.OrbDrag)?.agentId == orb.component.agentId) {
             drag = null
+            onHeldAgent(null)
             coreState?.hot = false
             onDropHint(null)
         }
@@ -1170,9 +1280,10 @@ class OrbitScene {
         orb.component.label = label
     }
 
-    /** Above the orb; neighbours on the attention arc stagger so their labels never overlap. */
+    /** Stagger neighbors above the arc. A selected background agent docks to the side, label below. */
     private fun labelOffset(slot: OrbSlot?): Vector3 =
-        Vector3(0f, OrbVisuals.LABEL_RISE_METERS + (slot?.labelTier ?: 0) * LABEL_TIER_STEP, 0f)
+        if (slot?.docked == true) Vector3(0f, OrbitLayout.DOCK_LABEL_OFFSET, 0f)
+        else Vector3(0f, OrbVisuals.LABEL_RISE_METERS + (slot?.labelTier ?: 0) * OrbitLayout.LABEL_TIER_STEP, 0f)
 
     /** Detaches labels of orbs that should no longer show one (the panel is about to be disposed). */
     fun detachLabelsExcept(keep: Set<String>) {
@@ -1189,25 +1300,27 @@ class OrbitScene {
         val sceneRoot = root ?: return
         if (panel == null) return
         val current = when (kind) {
+            FixedPanel.SHEET -> sheetPanel
             FixedPanel.DETAILS -> detailsPanel
             FixedPanel.MESSAGE -> messagePanel
             FixedPanel.CORE_LABEL -> coreLabel
         }
         // The details panel and the hints turn with the attention frame to the user's side.
-        val parent = if (kind == FixedPanel.CORE_LABEL) sceneRoot else attention ?: sceneRoot
+        val parent = attention ?: sceneRoot
         if (current === panel && panel.getParent() === parent) return
         panel.removeFromParent()
         val position = when (kind) {
-            // Above the attention arc and in front of its labels, so it never hides an orb.
-            FixedPanel.DETAILS -> Vector3(0f, 0.2f, 0.27f)
-            // Below the core label (which shows drop hints) and the front of the outer ring.
-            FixedPanel.MESSAGE -> Vector3(0f, -0.165f, 0.16f)
-            FixedPanel.CORE_LABEL -> Vector3(0f, -OrbitLayout.CORE_RADIUS_METERS * 2.1f, 0f)
+            // Details share a reserved lower shelf with Undo. The summary stays in front of the
+            // inclined rings, which otherwise pass through it and obscure the current drop target.
+            FixedPanel.SHEET -> Vector3(0f, 0f, 0.265f)
+            FixedPanel.DETAILS, FixedPanel.MESSAGE -> Vector3(0f, OrbitLayout.DETAILS_Y, OrbitLayout.PANEL_Z)
+            FixedPanel.CORE_LABEL -> Vector3(0f, OrbitLayout.SUMMARY_Y, OrbitLayout.PANEL_Z)
         }
         panel.transform().setPosition(position)
         faceViewer(panel)
         parent.addChild(panel)
         when (kind) {
+            FixedPanel.SHEET -> sheetPanel = panel
             FixedPanel.DETAILS -> detailsPanel = panel
             FixedPanel.MESSAGE -> messagePanel = panel
             FixedPanel.CORE_LABEL -> coreLabel = panel
@@ -1216,6 +1329,7 @@ class OrbitScene {
 
     fun clearFixedPanel(kind: FixedPanel) {
         when (kind) {
+            FixedPanel.SHEET -> sheetPanel?.removeFromParent().also { sheetPanel = null }
             FixedPanel.DETAILS -> detailsPanel?.removeFromParent().also { detailsPanel = null }
             FixedPanel.MESSAGE -> messagePanel?.removeFromParent().also { messagePanel = null }
             FixedPanel.CORE_LABEL -> coreLabel?.removeFromParent().also { coreLabel = null }
@@ -1237,19 +1351,19 @@ class OrbitScene {
         return null
     }
 
-    fun isOrbHit(entity: Entity?): Boolean = agentIdForHit(entity) != null
+    fun isOrbHit(entity: Entity?): Boolean = !browsing && sheetPanel == null && agentIdForHit(entity) != null
 
     private fun isCoreHit(entity: Entity?): Boolean = entity != null && entity === coreEntity
 
     /** Orbs can be picked up; the core is a turntable handle. */
-    fun isDraggable(entity: Entity?): Boolean = isOrbHit(entity) || isCoreHit(entity)
+    fun isDraggable(entity: Entity?): Boolean = !browsing && sheetPanel == null && (isOrbHit(entity) || isCoreHit(entity))
 
     // --- Direct manipulation -------------------------------------------------------------
 
     /** Picks up an orb (it leaves its orbit and follows the hand) or grabs the core to spin. */
     fun beginDrag(entity: Entity?, nowMillis: Long): Boolean {
         val sceneRoot = root ?: return false
-        if (drag != null) return false
+        if (drag != null || browsing) return false
         if (isCoreHit(entity)) {
             spinState?.let {
                 it.dragging = true
@@ -1260,10 +1374,16 @@ class OrbitScene {
         }
         val id = agentIdForHit(entity) ?: return false
         val orb = orbs[id] ?: return false
+        val shown = agentsById[id] ?: return false
+        val current = currentAgent(id) ?: return false
+        val intent = OrbitDragIntent(shown, orb.offersSnooze, orb.offersClear, orb.offersOpen)
+        // Do not move the orb if the scene has not caught up with a new turn or permission.
+        if (!matchesCurrent(intent, current)) return false
         moveToFrame(orb, sceneRoot)
         orb.component.dragging = true
+        onHeldAgent(id)
         val at = orb.component.shown
-        drag = Drag.OrbDrag(id, Vector3(at.x, at.y, at.z), DragVelocity().also { it.start(nowMillis) })
+        drag = Drag.OrbDrag(id, Vector3(at.x, at.y, at.z), DragVelocity().also { it.start(nowMillis) }, intent)
         return true
     }
 
@@ -1274,6 +1394,7 @@ class OrbitScene {
     fun dragBy(dx: Float, dy: Float, dz: Float, nowMillis: Long) {
         when (val held = drag) {
             is Drag.OrbDrag -> {
+                if (!validDrag(held)) { cancelDrag(); return }
                 val orb = orbs[held.agentId] ?: return
                 val lx = dx / fitScale
                 val ly = dy / fitScale
@@ -1290,10 +1411,10 @@ class OrbitScene {
             }
             is Drag.SpinDrag -> {
                 val state = spinState ?: return
-                val degrees = dx / fitScale * SPIN_DEGREES_PER_METER
-                state.degrees = (state.degrees + degrees) % 360f
+                val degrees = OrbitRotation.horizontal(dx, dz, yawFor(viewpoint)) / fitScale * SPIN_DEGREES_PER_METER
+                rotateBy(degrees)
                 val dt = ((nowMillis - held.lastAt).coerceIn(4L, 100L)) / 1000f
-                state.velocity = (state.velocity * 0.6f + (degrees / dt) * 0.4f).coerceIn(-MAX_SPIN_SPEED, MAX_SPIN_SPEED)
+                state.velocity = (OrbitRotation.releaseVelocity(state.velocity, nowMillis - held.lastAt) * 0.6f + (degrees / dt) * 0.4f).coerceIn(-MAX_SPIN_SPEED, MAX_SPIN_SPEED)
                 held.lastAt = nowMillis
             }
             null -> Unit
@@ -1308,16 +1429,20 @@ class OrbitScene {
     fun endDrag(nowMillis: Long): DropResult {
         val held = drag ?: return DropResult.None
         drag = null
+        onHeldAgent(null)
         return when (held) {
             is Drag.SpinDrag -> {
-                // Keep the measured speed: the constellation coasts and slows down.
-                spinState?.dragging = false
+                spinState?.let {
+                    it.dragging = false
+                    it.velocity = OrbitRotation.releaseVelocity(it.velocity, nowMillis - held.lastAt)
+                }
                 DropResult.None
             }
             is Drag.OrbDrag -> {
                 coreState?.hot = false
                 if (held.hint != null) onDropHint(null)
                 val orb = orbs[held.agentId] ?: return DropResult.None
+                if (!validDrag(held)) { settle(orb, swallowed = false); return DropResult.None }
                 val p = orb.component.shown
                 val (a, b) = inViewPlane(p.x, p.y, p.z)
                 val velocity = held.velocity
@@ -1332,7 +1457,7 @@ class OrbitScene {
                         .format(distance, viewpoint, moved, outward, nowMillis - velocity.lastAt),
                 )
                 val id = held.agentId
-                val result = when (DropRules.decide(distance, outward, moved, canSnooze(id), canClear(id))) {
+                val result = when (held.intent.decide(distance, outward, moved)) {
                     DropAction.OPEN -> DropResult.Open(id)
                     DropAction.SNOOZE -> DropResult.Snooze(id)
                     DropAction.CLEAR -> DropResult.Clear(id)
@@ -1348,8 +1473,9 @@ class OrbitScene {
     fun cancelDrag() {
         val held = drag ?: return
         drag = null
+        onHeldAgent(null)
         when (held) {
-            is Drag.SpinDrag -> spinState?.dragging = false
+            is Drag.SpinDrag -> spinState?.let { it.dragging = false; it.velocity = 0f }
             is Drag.OrbDrag -> {
                 coreState?.hot = false
                 if (held.hint != null) onDropHint(null)
@@ -1374,8 +1500,7 @@ class OrbitScene {
     /** What letting go here would do without a flick; the same rule as [endDrag] (see [DropRules.hint]). */
     private fun hintFor(held: Drag.OrbDrag, p: MutableVec3): DropHint? {
         val (a, b) = inViewPlane(p.x, p.y, p.z)
-        val id = held.agentId
-        return when (DropRules.hint(length(a, b, 0f), moved(held, p), canSnooze(id), canClear(id))) {
+        return when (held.intent.decide(length(a, b, 0f), 0f, moved(held, p))) {
             DropAction.OPEN -> DropHint.OPEN
             DropAction.SNOOZE -> DropHint.SNOOZE
             DropAction.CLEAR -> DropHint.CLEAR
@@ -1393,10 +1518,13 @@ class OrbitScene {
     private fun moved(held: Drag.OrbDrag, p: MutableVec3): Float =
         length(p.x - held.start.x, p.y - held.start.y, p.z - held.start.z)
 
-    private fun canSnooze(agentId: String): Boolean =
-        agentsById[agentId]?.status?.needsYou == true && attentionById[agentId]?.snoozed != true
+    private fun validDrag(held: Drag.OrbDrag): Boolean =
+        !browsing && currentAgent(held.agentId)?.let { matchesCurrent(held.intent, it) } == true
 
-    private fun canClear(agentId: String): Boolean = agentsById[agentId]?.let(canClearAgent) == true
+    private fun matchesCurrent(intent: OrbitDragIntent, current: AgentSummary): Boolean =
+        intent.valid(current, current.status.needsYou && !currentSnoozed(current.id), canClearAgent(current), canOpen(current))
+
+    private fun canOpen(agent: AgentSummary): Boolean = canOpenAgent(agent)
 
     private fun length(x: Float, y: Float, z: Float) = sqrt(x * x + y * y + z * z)
 
@@ -1414,6 +1542,7 @@ class OrbitScene {
         sounds.values.filter { old -> loaded.values.none { it === old } }.forEach(::closeQuietly)
         loaded.values.forEach { it.toGlobal() }
         sounds = loaded
+        replayChimes()
     }
 
     /** Flashes each orb's halo and sends one ripple in the cue's colour. */
@@ -1422,7 +1551,7 @@ class OrbitScene {
             val orb = orbs[agentId]
             if (orb == null) {
                 // No orb coming for an undrawn agent; the core's light already tells its mood.
-                if (agentId !in undrawn) pending += PendingCue(agentId, flash = cue, chime = null, volume = 0f, at = OrbitClock.seconds)
+                if (agentId !in undrawn) pending += PendingCue(agentId, flash = cue, at = OrbitClock.seconds)
                 return@forEach
             }
             orb.component.flashUntil = OrbitClock.seconds + 1.2
@@ -1435,17 +1564,32 @@ class OrbitScene {
     /**
      * Plays a cue from the agent's orb, or from the core when [agentId] is null (several agents at
      * once) or the agent has no orb in this plan. Returns false when there is nothing to play it
-     * on yet; it is retried after the next [sync] if the orb appears shortly.
+     * on yet; it is retried after [sync] or sound loading. [agents] must be the authoritative
+     * snapshot at receipt: the rendered scene may still describe the previous turn.
      */
-    fun chime(cue: AttentionCue, agentId: String?, volume: Float): Boolean {
+    fun chime(cue: AttentionCue, agentId: String?, volume: Float, agents: List<AgentSummary>, members: Set<String>): Boolean {
+        if (quiet || disposed) return false
+        chimeBuffer.offer(cue, agentId, volume, SystemClock.elapsedRealtime() / 1000.0, agents, members)
+        return replayChimes()
+    }
+
+    private fun replayChimes(): Boolean {
+        if (!chimeBuffer.hasPending || disposed) return false
+        val suppressed = currentAudioSuppressed()
+        val ready = chimeBuffer.drain(SystemClock.elapsedRealtime() / 1000.0, quiet, currentAudioAgents(), suppressed) {
+            sounds[it.cue] != null && chimeBuffer.hasEmitter(it.agentId, it.agentId in orbs, it.agentId in undrawn, coreEntity != null)
+        }
+        var played = false
+        ready.forEach { if (playChime(it.cue, it.agentId, it.volume)) played = true }
+        return played
+    }
+
+    private fun playChime(cue: AttentionCue, agentId: String?, volume: Float): Boolean {
         val emitter = when {
             agentId == null -> coreEntity
             else -> orbs[agentId]?.root ?: coreEntity.takeIf { agentId in undrawn }
         }
-        if (emitter == null) {
-            if (agentId != null) pending += PendingCue(agentId, flash = null, chime = cue, volume = volume, at = OrbitClock.seconds)
-            return false
-        }
+        if (emitter == null) return false
         val sound = sounds[cue] ?: return false
         reapPlayers()
         return runCatching {
@@ -1465,6 +1609,7 @@ class OrbitScene {
 
     /** Replays cues whose orb has just been created; drops ones too old to still make sense. */
     private fun replayPending() {
+        replayChimes()
         if (pending.isEmpty()) return
         val now = OrbitClock.seconds
         // Ready once the orb exists, or once the plan says the agent is not drawn (core plays it).
@@ -1472,8 +1617,7 @@ class OrbitScene {
         val due = pending.filter { ready(it) && now - it.at <= PENDING_SECONDS }
         pending.removeAll { ready(it) || now - it.at > PENDING_SECONDS }
         due.forEach { cue ->
-            cue.flash?.let { flash(mapOf(cue.agentId to it)) }
-            cue.chime?.let { chime(it, cue.agentId, cue.volume) }
+            flash(mapOf(cue.agentId to cue.flash))
         }
     }
 
@@ -1499,6 +1643,7 @@ class OrbitScene {
         players.forEach(::closePlayer)
         players.clear()
         pending.clear()
+        chimeBuffer.clear()
         undrawn = emptySet()
         // Release what refers to the orbs; destroying the root below destroys every entity once.
         (orbs.values + dying).forEach { releaseOrb(it) }
@@ -1509,7 +1654,8 @@ class OrbitScene {
         guides = emptyList()
         facings = emptyList()
         hitIds.clear()
-        listOf(detailsPanel, messagePanel, coreLabel).forEach { it?.removeFromParent() }
+        listOf(detailsPanel, messagePanel, coreLabel, sheetPanel).forEach { it?.removeFromParent() }
+        sheetPanel = null
         detailsPanel = null
         messagePanel = null
         coreLabel = null
@@ -1534,7 +1680,7 @@ class OrbitScene {
         sounds = emptyMap()
     }
 
-    enum class FixedPanel { DETAILS, MESSAGE, CORE_LABEL }
+    enum class FixedPanel { DETAILS, MESSAGE, CORE_LABEL, SHEET }
 
     companion object {
         private const val TAG = "OrcaOrbitScene"
@@ -1544,19 +1690,15 @@ class OrbitScene {
         const val FADE_DEADLINE_MILLIS = 2_000L
         const val AGENT_SEMANTIC_PREFIX = "orbit.agent."
 
-        /** Stable, non-sensitive automation id for an agent orb (derived from its pane key). */
+        /** Process-local opaque automation id; built-in demo IDs remain stable. */
         fun semanticIdFor(agentId: String): String =
-            AGENT_SEMANTIC_PREFIX + agentId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            AGENT_SEMANTIC_PREFIX + OrbitPublicIds.forAgent(agentId)
         private const val RING_HALF_WIDTH = 0.002f
-        /** Height between label tiers (scene meters): a label is about this tall. */
-        private const val LABEL_TIER_STEP = 0.042f
         private const val HALO_GAIN = 0.5f
         private const val UNREAD_HALO_GAIN = 0.85f
         private val FINISHED_STATUSES = setOf(AgentStatus.DONE, AgentStatus.FAILED, AgentStatus.INTERRUPTED, AgentStatus.UNCONFIRMED)
 
-        /** Smallest hit sphere (scene meters), so crowded orbs and satellites stay easy to pick. */
-        private const val MIN_HIT_RADIUS = 0.03f
-        private const val FAIL_RING_RADIUS = OrbVisuals.BASE_RADIUS_METERS * 1.45f
+        private const val FAIL_RING_RADIUS = OrbVisuals.BASE_RADIUS_METERS * OrbVisuals.OUTLINE_RADIUS_FACTOR
         private const val FAIL_RING_HALF_WIDTH = 0.0024f
         private const val FAIL_RING_TILT = 68f
         private val FAIL_RING_COLOR = Color4(1f, 0.52f, 0.52f, 1f)

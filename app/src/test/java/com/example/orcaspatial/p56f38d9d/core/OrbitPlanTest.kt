@@ -53,8 +53,9 @@ class OrbitPlanTest {
         val plan = OrbitLayout.layout(agents, maxOrbs = 24)
         assertEquals(24, plan.slots.size)
         assertEquals(6, plan.hidden.size)
-        assertTrue("every waiting agent is drawn", (0 until 5).all { i -> plan.slots.any { it.agentId == "w$i" } })
-        assertTrue("only quiet agents are left out", plan.hidden.all { it.startsWith("i") })
+        assertEquals(listOf("w0", "w1", "w2"), plan.slots.filter { it.parked }.map { it.agentId })
+        assertEquals(listOf("w3", "w4"), plan.hidden.filter { it.startsWith("w") })
+        assertEquals(4, plan.hidden.count { it.startsWith("i") })
         assertTrue(plan.slots.none { it.agentId in plan.hidden })
     }
 
@@ -62,11 +63,114 @@ class OrbitPlanTest {
     fun theSelectedAgentIsAlwaysDrawn() {
         val agents = (0 until 5).map { agent("w$it", AgentStatus.WAITING) } +
             (0 until 25).map { agent("i$it", AgentStatus.IDLE, sortAt = it.toLong()) }
-        val dropped = OrbitLayout.layout(agents, maxOrbs = 24).hidden.first()
+        val dropped = OrbitLayout.layout(agents, maxOrbs = 24).hidden.last()
         val plan = OrbitLayout.layout(agents, maxOrbs = 24, keep = dropped)
         assertTrue(plan.slots.any { it.agentId == dropped })
         assertEquals(24, plan.slots.size)
         assertEquals(6, plan.hidden.size)
+    }
+
+    @Test
+    fun requestsNeverCompeteWithSnoozedOrbsForBudget() {
+        val later = (0 until 24).map { agent("w$it", AgentStatus.WAITING) }
+        val request = agent("p", AgentStatus.PERMISSION)
+        val plan = OrbitLayout.layout(later + request, snoozed = later.mapTo(hashSetOf()) { it.id })
+        assertEquals("p", plan.slots.single { it.parked }.agentId)
+        assertEquals(1, plan.hidden.size)
+        assertTrue(plan.hidden.single().startsWith("w"))
+    }
+
+    @Test
+    fun oneRowKeepsTheSelectedRequestReachableAndLeavesRoomForLabelsAndHitTargets() {
+        val style = OrbVisuals.styleOf(AgentStatus.WAITING)
+        for (count in listOf(1, 2, 3, 5, 6, 10, 11, 16, 21, 24, 25, 500)) {
+            val agents = (1..count).map { agent("w$it", AgentStatus.WAITING, sortAt = it.toLong()) }
+            for (scale in listOf(.5f, .65f, .99f, 2f)) {
+                val limit = OrbitLayout.frontLimit(scale)
+                val plan = OrbitLayout.layout(agents, keep = "w1", frontLimit = limit, compact = limit == 1)
+                val front = plan.slots
+                assertEquals(minOf(limit, count), front.size)
+                assertTrue(front.any { it.agentId == "w1" })
+                assertEquals(count - front.size, plan.hidden.size)
+                assertTrue(front.all { it.parked && it.ring == 0 && it.scale == 1f })
+                for ((i, slot) in front.withIndex()) {
+                    val p = slot.positionAt(0.0)
+                    val labelY = p.y + style.liftMeters + OrbVisuals.LABEL_RISE_METERS +
+                        slot.labelTier * OrbitLayout.LABEL_TIER_STEP
+                    // Reserve half of a 74 dp label (0.8 mm per dp in the normalized frame).
+                    assertTrue(labelY + OrbitLayout.LABEL_HALF_HEIGHT <= OrbitLayout.HALF_HEIGHT)
+                    val outline = style.radiusMeters * OrbVisuals.OUTLINE_RADIUS_FACTOR * OrbVisuals.OUTLINE_SCALE
+                    assertTrue(labelY - OrbitLayout.LABEL_HALF_HEIGHT > p.y + style.liftMeters + outline)
+                    for (other in front.take(i)) {
+                        val q = other.positionAt(0.0)
+                        val diameter = 2 * maxOf(style.radiusMeters * OrbitLayout.HIT_GAIN, OrbitLayout.MIN_HIT_RADIUS)
+                        assertTrue(hypot(p.x - q.x, p.z - q.z) > diameter)
+                        val width = OrbitLayout.LABEL_WIDTH_DP * .0008f
+                        for (yaw in listOf(-20.0, 0.0, 20.0)) {
+                            val projected = OrbitRotation.horizontal(p.x - q.x, p.z - q.z, yaw.toFloat())
+                            assertTrue("front labels must be separated at yaw $yaw", kotlin.math.abs(projected) > width)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun farRingsDoNotPullRequestsCloserTogetherAndCompactModeKeepsSelection() {
+        val requests = (1..4).map { agent("w$it", AgentStatus.WAITING) }
+        val working = (1..16).map { agent("k$it", AgentStatus.WORKING) }
+        val idle = agent("selected", AgentStatus.IDLE)
+        val sample = requests + working + idle
+        val front = OrbitLayout.layout(requests).slots
+        assertEquals(front, OrbitLayout.layout(sample).slots.filter { it.parked })
+        val compact = OrbitLayout.layout(sample, keep = idle.id, compact = true, frontLimit = 1)
+        assertEquals(listOf("w1", "selected"), compact.slots.map { it.agentId })
+        assertTrue(compact.guides.isEmpty())
+        assertEquals(sample.size - 2, compact.hidden.size)
+    }
+
+    @Test
+    fun selectedResultIsDockedWithoutRearrangingTheWaitingArc() {
+        val sample = (1..3).map { agent("request$it", AgentStatus.WAITING) } +
+            listOf(agent("selected", AgentStatus.DONE), agent("other", AgentStatus.DONE))
+        val before = OrbitLayout.layout(sample)
+        val after = OrbitLayout.layout(sample, keep = "selected")
+        val dock = after.slots.single { it.docked }
+        assertEquals("selected", dock.agentId)
+        assertEquals(dock.positionAt(0.0), dock.positionAt(25.0))
+        val p = dock.positionAt(0.0)
+        assertTrue(p.x > .18f && p.z > .1f && kotlin.math.abs(p.y) < .02f)
+        val clearance = -OrbitLayout.DOCK_LABEL_OFFSET - OrbitLayout.LABEL_HALF_HEIGHT
+        assertTrue(clearance > OrbVisuals.BASE_RADIUS_METERS * OrbVisuals.OUTLINE_RADIUS_FACTOR * OrbVisuals.OUTLINE_SCALE)
+        assertEquals(before.slots.filterNot { it.agentId == "selected" }, after.slots.filterNot { it.docked })
+        assertEquals(before, OrbitLayout.layout(sample, keep = null))
+    }
+
+    @Test
+    fun passiveVisibilityDoesNotCountAsInspectingEveryAgent() {
+        val waits = (1..25).map { agent("w$it", AgentStatus.WAITING) }
+        val plan = OrbitLayout.layout(waits)
+        val target = plan.slots.first().agentId
+        assertTrue(plan.inspected(true, null).isEmpty())
+        assertTrue(plan.inspected(false, target).isEmpty())
+        assertTrue(plan.inspected(true, plan.hidden.first()).isEmpty())
+        assertEquals(setOf(target), plan.inspected(true, target))
+    }
+
+    @Test
+    fun summaryAndDirectoryIncludeEveryAgentExactlyOnceEvenAcrossHosts() {
+        val a = agent("host-a", AgentStatus.PERMISSION)
+        val b = agent("host-b", AgentStatus.BLOCKED)
+        val c = agent("agent-c", AgentStatus.WORKING)
+        val snapshot = AgentSnapshot(listOf(a, c, b), SnapshotSource.LIVE, 0)
+        val policy = AttentionPolicy()
+        policy.onSnapshot(snapshot, emptyList(), 500L, false)
+        policy.snooze(a.id, 1_000)
+        assertEquals(OrbitOverview(1, 1, 1), OrbitOverview.of(snapshot.agents, setOf(a.id)))
+        assertEquals(listOf(b, a, c), OrbitOverview.directory(snapshot, policy.items))
+        val current = snapshot.copy(agents = listOf(a, c))
+        assertEquals(listOf(a, c), OrbitOverview.directory(current, policy.items))
     }
 
     @Test

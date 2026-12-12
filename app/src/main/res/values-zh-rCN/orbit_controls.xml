@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="orbit_all_title">全部智能体</string>
+    <string name="orbit_all_count">全部 %1$d 项</string>
+    <string name="orbit_list_open">查看全部智能体</string>
+    <string name="orbit_show_details">松手查看详情</string>
+    <string name="orbit_clear_failed">未能确认清除，已恢复显示。</string>
+    <string name="orbit_undo_pending">已移出 %1$s · 5 秒内可撤销</string>
+    <string name="orbit_selected">已选中</string>
+    <string name="orbit_rotate_left">向左旋转</string>
+    <string name="orbit_rotate_right">向右旋转</string>
+    <string name="orbit_reset">重置旋转</string>
+    <string name="orbit_guide">星图指南</string>
+    <string name="orbit_guide_1">点选星球查看详情，拖到核心可在工作台打开。</string>
+    <string name="orbit_guide_sample">点选示例星球或把它拖进核心即可查看详情。示例操作只在本机生效。</string>
+    <string name="orbit_guide_2">将等待中的星球向外拖，10 分钟后再提醒。向外拖动可清除的结果，5 秒内可撤销。</string>
+    <string name="orbit_guide_3">拖动核心旋转星图。前方显示最需要处理的请求，其余可在全部智能体中查看。</string>
+    <string name="orbit_samples_short">示例</string>
+    <string name="orbit_disconnected_hint">智能体状态暂不可用，请在工作台检查主机连接。</string>
+    <string name="orbit_earlier">上次 %1$d 个等你</string>
+    <string name="orbit_current">%1$d 个等你</string>
+    <string name="orbit_unshown">另有 %1$d 项</string>
+    <string name="orbit_workbench_waiting">等待与稍后提醒</string>
+    <string name="orbit_back_list">返回列表</string>
+    <string name="orbit_empty_requests">暂无待处理请求</string>
+    <string name="orbit_drop_options">拖到核心查看，向外拖可稍后提醒</string>
+    <string name="orbit_drop_options_clear">拖到核心查看，向外拖可清除</string>
+    <string name="orbit_drop_options_open">拖到核心打开或查看详情</string>
+    <string name="connect_cli_option">通过终端配对</string>
+    <string name="orbit_rotate_mode">旋转星图</string>
+    <string name="orbit_rotate_done">完成</string>
+    <string name="orbit_compact_open">打开</string>
+    <string name="orbit_compact_clear">清除</string>
+    <string name="orbit_compact_later">10 分钟后提醒</string>
+    <string name="orbit_reply">等你回复</string>
+    <string name="orbit_permission">需要授权</string>
+</resources>

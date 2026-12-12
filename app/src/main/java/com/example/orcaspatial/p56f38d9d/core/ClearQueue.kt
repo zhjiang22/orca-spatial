@@ -20,12 +20,14 @@ class ClearQueue(
     private val undoMillis: Long = UNDO_MILLIS,
     private val confirmMillis: Long? = CONFIRM_MILLIS,
     private val newTurnCancels: Boolean = true,
+    private val requireClearable: Boolean = false,
 ) {
     private class Entry(
         val agentId: String,
         val title: String,
         val status: AgentStatus,
         val since: Long,
+        val worktree: String?,
         val requestedAt: Long,
     ) {
         /** When the clear became final; -1 while it can still be undone. */
@@ -45,8 +47,8 @@ class ClearQueue(
 
     /** Starts clearing [agent]: hidden from now on, final after the undo window. False if already queued. */
     fun request(agent: AgentSummary, now: Long): Boolean {
-        if (agent.id in entries) return false
-        entries[agent.id] = Entry(agent.id, agent.title, agent.status, agent.stateSince, now)
+        if (agent.id in entries || (requireClearable && !agent.clearable)) return false
+        entries[agent.id] = Entry(agent.id, agent.title, agent.status, agent.stateSince, agent.worktreeId, now)
         return true
     }
 
@@ -72,23 +74,63 @@ class ClearQueue(
      * changed or left, and final ones Orca did not confirm in time. Returns how many of the dropped
      * clears could still have been undone: those are cancelled and never become final.
      */
-    fun reconcile(agents: List<AgentSummary>, now: Long): Int {
-        if (entries.isEmpty()) return 0
+    data class Reconciliation(val cancelled: Int = 0, val timedOut: Int = 0)
+
+    fun reconcile(agents: List<AgentSummary>, now: Long): Int = reconcileResult(agents, now).cancelled
+
+    /** Resolve changes before testing the deadline: a confirmation at the boundary is not a failure. */
+    fun reconcileResult(agents: List<AgentSummary>, now: Long): Reconciliation {
+        if (entries.isEmpty()) return Reconciliation()
         val byId = agents.associateBy { it.id }
         var cancelled = 0
+        var timedOut = 0
         val iterator = entries.values.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             val agent = byId[entry.agentId]
             val changed = agent == null || agent.status != entry.status ||
-                (newTurnCancels && agent.stateSince != entry.since)
+                (newTurnCancels && agent.stateSince != entry.since) ||
+                (requireClearable && (entry.worktree != agent.worktreeId || (entry.undoable && !agent.clearable)))
             val unconfirmed = !entry.undoable && confirmMillis != null && now - entry.committedAt >= confirmMillis
             if (changed || unconfirmed) {
                 if (entry.undoable) cancelled++
+                else if (!changed && unconfirmed) timedOut++
                 iterator.remove()
             }
         }
-        return cancelled
+        return Reconciliation(cancelled, timedOut)
+    }
+
+    /** Only remove the exact committed operation, never an outstanding undo. */
+    fun reject(id: String): Boolean {
+        if (entries[id]?.undoable != false) return false
+        entries.remove(id)
+        return true
+    }
+
+    data class Takeover(val cancelled: Int, val resolved: Int, val committed: Int)
+
+    /** Untrusted data cannot confirm removal or authorize a write; sent operations keep their deadline. */
+    fun retainForTakeover(agents: List<AgentSummary>, trusted: Boolean = true): Takeover {
+        val byId = agents.associateBy { it.id }
+        var cancelled = 0
+        var resolved = 0
+        var committed = 0
+        entries.values.removeAll { entry ->
+            if (!trusted) {
+                if (entry.undoable) cancelled++ else committed++
+                return@removeAll entry.undoable
+            }
+            val agent = byId[entry.agentId]
+            val changed = agent == null || entry.worktree != agent.worktreeId ||
+                agent.status != entry.status || agent.stateSince != entry.since
+            when {
+                agent == null || (!entry.undoable && changed) -> { resolved++; true }
+                entry.undoable && (changed || entry.since <= 0 || !agent.clearable) -> { cancelled++; true }
+                else -> { if (!entry.undoable) committed++; false }
+            }
+        }
+        return Takeover(cancelled, resolved, committed)
     }
 
     /** The most recent clear that can still be undone, if any. */

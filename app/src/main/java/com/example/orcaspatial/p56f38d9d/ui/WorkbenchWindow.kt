@@ -1,5 +1,7 @@
 package com.example.orcaspatial.p56f38d9d.ui
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Bundle
@@ -8,10 +10,12 @@ import android.view.View
 import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,7 +30,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -46,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +72,8 @@ import com.example.orcaspatial.p56f38d9d.core.FilePickerTypes
 import com.example.orcaspatial.p56f38d9d.core.HostTab
 import com.example.orcaspatial.p56f38d9d.core.HostTabState
 import com.example.orcaspatial.p56f38d9d.core.HostTabs
+import com.example.orcaspatial.p56f38d9d.core.NavigationPolicy
+import com.example.orcaspatial.p56f38d9d.core.NudgeTargets
 import com.example.orcaspatial.p56f38d9d.core.OpenHostOutcome
 import com.example.orcaspatial.p56f38d9d.core.PairingInterpretation
 import com.example.orcaspatial.p56f38d9d.core.PairingLinks
@@ -103,12 +113,12 @@ import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
 
 /** IDs of the spatial containers declared in Main.kt. */
 object Containers {
@@ -157,17 +167,19 @@ fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
         store.saveOpenHomes(openPaired, activePaired)
     }
 
-    fun openHost(requested: WorkbenchTarget, customName: String? = null) {
+    fun openHost(requested: WorkbenchTarget, customName: String? = null): Boolean {
         val target = requested.forClient()
         val knownName = customName ?: store.nameFor(target.homeUrl)
-        when (val outcome = HostTabs.openOrActivate(tabState, target, knownName) { "host-${nextTabNumber++}" }) {
+        return when (val outcome = HostTabs.openOrActivate(tabState, target, knownName) { "host-${nextTabNumber++}" }) {
             is OpenHostOutcome.Opened -> {
                 tabState = outcome.state
                 showHostsManager = false
                 persistOpenHosts(outcome.state)
+                true
             }
             OpenHostOutcome.LimitReached -> {
                 notices.show(R.string.hosts_limit_reached, arg = HostTabs.MAX_TABS)
+                false
             }
         }
     }
@@ -370,18 +382,32 @@ fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
     }
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // A newly created snooze must not count from the previous 15 s display tick.
+    LaunchedEffect(waiting) { now = System.currentTimeMillis() }
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000)
             now = System.currentTimeMillis()
         }
     }
-    NeedsYouRail(items = waiting, now = now, onOpen = openFromHere)
+    var requestsOpen by remember { mutableStateOf(false) }
+    if (requestsOpen) {
+        WorkbenchRequests(waiting, now, openFromHere, onDismiss = { requestsOpen = false })
+    }
+    LaunchedEffect(windowId) {
+        AgentHub.clearFailures.collect {
+            if (!AgentHub.canShowOrbitNotice && AgentHub.preferredWorkbench(false) == windowId) {
+                notices.show(R.string.orbit_clear_failed)
+            }
+        }
+    }
+    NeedsYouRail(items = waiting, now = now, onOpen = openFromHere, onShowAll = { requestsOpen = true })
 
     WorkbenchToolbar(
         connected = tabState.tabs.isNotEmpty(),
         hostsManagerOpen = showingManager && tabState.tabs.isNotEmpty(),
         orbitOpen = orbitWindows > 0,
+        onShowRequests = { requestsOpen = true },
         onOrbitOpenChange = { open ->
             if (open) openOrbit() else navigator.closeWindowContainer(Containers.AGENT_ORBIT, Containers.ORBIT_TAG)
         },
@@ -406,14 +432,11 @@ private fun initialTabState(store: ServerStore, isPrimary: Boolean, openHomeUrl:
     val restored = open.homeUrls.mapNotNull { url ->
         PairingLinks.homeTarget(url)?.let { it to savedByUrl[url]?.name }
     }
-    if (restored.isNotEmpty()) {
-        return HostTabs.initial(restored, activeHomeUrl = open.activeHomeUrl)
-    }
     val last = store.lastUsed()?.let { server -> PairingLinks.homeTarget(server.homeUrl)?.let { it to server.name } }
-        ?: return HostTabState()
-    return HostTabs.initial(listOf(last))
+    return HostTabs.restore(restored.takeIf { store.hasSavedOpenHomes() }, open.activeHomeUrl, last)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HostTabBar(
     tabs: List<HostTab>,
@@ -427,7 +450,7 @@ private fun HostTabBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(72.dp)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -441,6 +464,8 @@ private fun HostTabBar(
         ) {
             tabs.forEach { tab ->
                 val selected = tab.id == activeTabId
+                val bringIntoView = remember(tab.id) { BringIntoViewRequester() }
+                LaunchedEffect(tab.id, selected) { if (selected) bringIntoView.bringIntoView() }
                 val status = hostStatuses[tab.origin]
                 val dotColor = hostDotColor(status)
                 Row(
@@ -448,7 +473,8 @@ private fun HostTabBar(
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (selected) PicoTheme.colorScheme.fillPrimary else PicoTheme.colorScheme.fillTertiary)
                         .spatialHoverEffect()
-                        .clickable(role = Role.Tab, onClick = { onSelect(tab.id) })
+                        .bringIntoViewRequester(bringIntoView)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(tab.id) })
                         .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -457,7 +483,7 @@ private fun HostTabBar(
                     Text(
                         text = tab.label,
                         style = PicoTheme.typography.labelMedium,
-                        color = if (selected) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelSecondary,
+                        color = if (selected) PicoTheme.colorScheme.labelPrimaryLight else PicoTheme.colorScheme.labelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 220.dp),
@@ -468,7 +494,7 @@ private fun HostTabBar(
                     val closeLabel = stringResource(R.string.hosts_close_tab, tab.label)
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .spatialHoverEffect()
                             .clickable(role = Role.Button, onClick = { onClose(tab.id) })
@@ -478,7 +504,8 @@ private fun HostTabBar(
                         Icon(
                             imageVector = PicoIcons.Outlined.Minus,
                             contentDescription = null,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(18.dp),
+                            tint = if (selected) PicoTheme.colorScheme.labelPrimaryLight else PicoTheme.colorScheme.labelPrimary,
                         )
                     }
                 }
@@ -567,7 +594,6 @@ private fun OrcaWebWorkbench(
     // paired it no longer carries the link, so a retry or crash recovery loads the home URL.
     val currentTarget = rememberUpdatedState(target)
     val bridgeScript = remember { context.assets.open("orca-bridge.js").bufferedReader().use { it.readText() } }
-    val fileChooser = rememberFileChooser()
     val notices = rememberUpdatedState(rememberNotices())
 
     // Keep AgentHub's display label for this origin in sync if the tab has a custom name.
@@ -579,6 +605,11 @@ private fun OrcaWebWorkbench(
     // retry or crash recovery; never reuse a dead renderer. Dropping the pairing link once paired
     // keeps the connection, so it neither recreates the WebView nor reloads the page.
     key(connection, generation) {
+        val fileChooser = rememberFileChooser()
+        DisposableEffect(isActive) {
+            if (!isActive) fileChooser.cancelPending()
+            onDispose { fileChooser.cancelPending() }
+        }
         // Each WebView is its own status source; AgentHub aggregates all distinct origins.
         val sourceId = remember { "src-" + UUID.randomUUID() }
         val origin = target.origin
@@ -598,25 +629,25 @@ private fun OrcaWebWorkbench(
                                 AgentHub.onWorkbenchLoaded(origin)
                             }
                             // A dead or failed page feeds nothing: never keep showing its last state as live.
-                            state is PageState.Failed || state == PageState.Crashed -> AgentHub.releaseSource(sourceId)
+                            state is PageState.Failed || state == PageState.Crashed -> {
+                                fileChooser.cancelPending()
+                                AgentHub.releaseSource(sourceId)
+                            }
                         }
                     }
 
                     override fun onBridgeMessage(message: String, sourceOrigin: String, isMainFrame: Boolean) {
-                        if (!isMainFrame) return
-                        // The bridge says hello only once Orca Web has a paired runtime.
-                        if (message.length < HELLO_MAX_CHARS && BridgeProtocol.parse(message, 0L) == BridgeMessage.Hello) {
-                            onPairedState.value(connection, homeUrl)
-                        } else if (message.contains(ADD_HOST_TYPE_MARKER)) {
-                            val parsed = BridgeProtocol.parse(message, 0L) as? BridgeMessage.AddHost
-                            if (parsed != null && parsed.target.origin != origin) {
-                                // Never log the pairing link, token or host name.
-                                Log.i(WorkbenchWebView.TAG, "Add host requested from page")
-                                onAddHostFromPageState.value(parsed)
+                        if (!isMainFrame || NavigationPolicy.originOf(sourceOrigin) != origin) return
+                        val parsed = BridgeProtocol.parse(message, System.currentTimeMillis()) ?: return
+                        when (parsed) {
+                            BridgeMessage.Hello -> onPairedState.value(connection, homeUrl)
+                            is BridgeMessage.AddHost -> {
+                                if (parsed.target.origin != origin) onAddHostFromPageState.value(parsed)
+                                return
                             }
-                            return
+                            else -> Unit
                         }
-                        AgentHub.onBridgeMessage(sourceId, message)
+                        AgentHub.onBridgeMessage(sourceId, parsed)
                     }
 
                     override fun onShowFileChooser(
@@ -669,11 +700,24 @@ private fun OrcaWebWorkbench(
                 if (command.sourceId != sourceId) return@collect
                 val keys = JSONArray(command.paneKeys).toString()
                 val script = when (command.action) {
-                    WorkbenchCommand.Action.CLEAR -> "window.__orcaSpatial && window.__orcaSpatial.clearAgents($keys)"
+                    WorkbenchCommand.Action.CLEAR ->
+                        "window.__orcaSpatial && window.__orcaSpatial.clearAgents($keys, ${command.receipt})"
                     WorkbenchCommand.Action.MARK_READ ->
                         "window.__orcaSpatial && window.__orcaSpatial.markRead($keys, ${command.upToTimestamp.coerceAtLeast(0L)})"
                 }
-                controller.evaluate(script)
+                if (command.action == WorkbenchCommand.Action.CLEAR) {
+                    // A missing page bridge (e.g. a reload in progress) cannot send a reply.
+                    controller.evaluate("!!($script)") { result ->
+                        if (result != "true") {
+                            AgentHub.onBridgeMessage(
+                                sourceId,
+                                BridgeMessage.Command("agentActivity.clear", false, "unavailable", command.receipt),
+                            )
+                        }
+                    }
+                } else {
+                    controller.evaluate(script)
+                }
             }
         }
         val broken = page is PageState.Failed || page == PageState.Crashed
@@ -737,13 +781,10 @@ private class Notices(
 private fun rememberNotices(): Notices {
     val snackbar = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     return remember(snackbar, scope, resources) { Notices(snackbar, scope, resources) }
 }
 
-/** Larger messages are snapshots, never the bridge's hello; skip parsing them twice. */
-private const val HELLO_MAX_CHARS = 256
-private const val ADD_HOST_TYPE_MARKER = "\"orca-spatial/add-host\""
 
 @Composable
 private fun LoadingOverlay() {
@@ -822,9 +863,9 @@ private fun AttentionSoundCues() {
 @Composable
 private fun AttentionNudges(windowId: String, isPrimary: Boolean, onOpen: (AttentionItem) -> Unit) {
     val snackbar = LocalSnackbarHostState.current
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     val onOpenState = rememberUpdatedState(onOpen)
-    LaunchedEffect(windowId, snackbar) {
+    LaunchedEffect(windowId, snackbar, resources) {
         AgentHub.nudges.collect { request ->
             if (request.windowId != windowId && !(request.windowId == null && isPrimary)) return@collect
             val nudge = request.nudge
@@ -854,7 +895,9 @@ private fun AttentionNudges(windowId: String, isPrimary: Boolean, onOpen: (Atten
                     duration = SnackbarDuration.custom(NUDGE_SHOW_MILLIS),
                 )
                 if (result == SnackbarResult.ActionPerformed) {
-                    AgentHub.attention.value.firstOrNull { it.agentId == nudge.agentId }?.let { onOpenState.value(it) }
+                    if ((AgentHub.snapshot.value.source == SnapshotSource.DEMO) == request.sample) {
+                        NudgeTargets.resolve(nudge, AgentHub.attention.value)?.let { onOpenState.value(it) }
+                    }
                 }
             }
         }
@@ -864,58 +907,61 @@ private fun AttentionNudges(windowId: String, isPrimary: Boolean, onOpen: (Atten
 private const val NUDGE_SHOW_MILLIS = 8_000L
 
 /** Bridges WebView `<input type=file>` to the system document picker. */
-private class FileChooser {
-    /** Launchers for an `<input>` without and with `multiple`. */
-    var single: ActivityResultLauncher<Array<String>>? = null
-    var multiple: ActivityResultLauncher<Array<String>>? = null
+private class FileChooser(private val registry: ActivityResultRegistry?) {
+    private var launcher: ActivityResultLauncher<Array<String>>? = null
     private var pending: ValueCallback<Array<Uri>>? = null
 
-    fun deliver(uris: List<Uri>) {
-        pending?.onReceiveValue(uris.toTypedArray())
+    private fun deliver(uris: List<Uri>) {
+        val callback = pending
         pending = null
+        launcher?.unregister()
+        launcher = null
+        callback?.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray())
     }
 
     fun open(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
-        val many = params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-        val target = (if (many) multiple else single) ?: return false
-        // Orca Web waits for change/cancel; always answer the previous request before a new one.
-        pending?.onReceiveValue(null)
+        val registry = registry ?: return false
+        cancelPending()
         pending = callback
-        // The picker takes MIME types only; `accept` may also list extensions such as ".png".
-        val types = FilePickerTypes.mimeTypes(params.acceptTypes.orEmpty().toList()) { extension ->
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        val key = "orca-file-chooser-" + UUID.randomUUID()
+        // A unique registration per request prevents an old picker result reaching a new input.
+        try {
+            launcher = if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                registry.register(key, ActivityResultContracts.OpenMultipleDocuments()) { deliver(it) }
+            } else {
+                registry.register(key, ActivityResultContracts.OpenDocument()) { deliver(listOfNotNull(it)) }
+            }
+            val types = FilePickerTypes.mimeTypes(params.acceptTypes.orEmpty().toList()) { extension ->
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            }
+            launcher!!.launch(types.toTypedArray())
+        } catch (_: RuntimeException) {
+            cancelPending()
         }
-        return runCatching { target.launch(types.toTypedArray()) }.onFailure { deliver(emptyList()) }.isSuccess
+        // We own the callback even on launch failure; WebView must not complete it again.
+        return true
     }
 
-    fun cancelPending() {
-        pending?.onReceiveValue(null)
-        pending = null
+    fun cancelPending() = deliver(emptyList())
+}
+
+private fun Context.resultRegistry(): ActivityResultRegistry? {
+    var current: Context = this
+    val visited = HashSet<Context>()
+    while (visited.add(current)) {
+        if (current is ActivityResultRegistryOwner) return current.activityResultRegistry
+        current = (current as? ContextWrapper)?.baseContext ?: return null
     }
+    return null
 }
 
 @Composable
 private fun rememberFileChooser(): FileChooser {
-    val activity = LocalContext.current as? ComponentActivity
-    val chooser = remember { FileChooser() }
-    DisposableEffect(activity) {
-        val registry = activity?.activityResultRegistry
-        val key = "orca-file-chooser-" + UUID.randomUUID()
-        val single = registry?.register("$key-one", ActivityResultContracts.OpenDocument()) { uri ->
-            chooser.deliver(listOfNotNull(uri))
-        }
-        val multiple = registry?.register("$key-many", ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            chooser.deliver(uris)
-        }
-        chooser.single = single
-        chooser.multiple = multiple
-        onDispose {
-            chooser.cancelPending()
-            single?.unregister()
-            multiple?.unregister()
-            chooser.single = null
-            chooser.multiple = null
-        }
+    val context = LocalContext.current
+    val registry = remember(context) { context.resultRegistry() }
+    val chooser = remember(registry) { FileChooser(registry) }
+    DisposableEffect(chooser) {
+        onDispose { chooser.cancelPending() }
     }
     return chooser
 }

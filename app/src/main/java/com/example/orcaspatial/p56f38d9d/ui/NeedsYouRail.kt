@@ -50,12 +50,12 @@ private const val MAX_ROWS = 4
  * Nothing shows while no agent is asking. In preview mode the title marks them as sample agents.
  */
 @Composable
-fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) -> Unit) {
+fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) -> Unit, onShowAll: () -> Unit) {
     val snap = AgentHub.snapshot.collectAsState().value
     val sample = snap.source == SnapshotSource.DEMO
     val showHost = snap.source == SnapshotSource.LIVE && snap.hostCount > 1
     val asking = items.filter { !it.snoozed }
-    if (asking.isEmpty()) return
+    if (items.isEmpty()) return
     val snoozed = items.size - asking.size
     Augment(
         anchor = NormalizedPoint3D.LeftFront,
@@ -72,28 +72,24 @@ fun NeedsYouRail(items: List<AttentionItem>, now: Long, onOpen: (AttentionItem) 
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().spatialHoverEffect().clickable(role = Role.Button, onClick = onShowAll),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val title = stringResource(R.string.rail_title)
                 Text(if (sample) stringResource(R.string.sample_label, title) else title, style = PicoTheme.typography.titleSmall)
-                NumberBadge(number = asking.size)
+                if (asking.isNotEmpty()) NumberBadge(number = asking.size)
             }
             asking.take(MAX_ROWS).forEachIndexed { index, item ->
                 // Depth encodes urgency: the longest-waiting agent floats closest to the user.
                 RailRow(item, now, showHost = showHost, liftDp = (MAX_ROWS - index) * 4, onClick = { onOpen(item) })
             }
-            if (asking.size > MAX_ROWS) {
-                Text(
-                    stringResource(R.string.rail_more, asking.size - MAX_ROWS),
-                    style = PicoTheme.typography.labelSmall,
-                    color = PicoTheme.colorScheme.labelSecondary,
-                )
-            }
-            if (snoozed > 0) {
-                Text(
-                    stringResource(R.string.rail_snoozed, snoozed),
-                    style = PicoTheme.typography.labelSmall,
-                    color = PicoTheme.colorScheme.labelSecondary,
-                )
+            if (asking.size > MAX_ROWS || snoozed > 0) {
+                val link = listOfNotNull(
+                    if (asking.size > MAX_ROWS) stringResource(R.string.rail_more, asking.size - MAX_ROWS) else null,
+                    if (snoozed > 0) stringResource(R.string.rail_snoozed, snoozed) else null,
+                ).joinToString(" · ")
+                SecondaryButton(link, onShowAll)
             }
         }
     }
@@ -125,8 +121,8 @@ private fun RailRow(item: AttentionItem, now: Long, showHost: Boolean, liftDp: I
             Text(
                 detail,
                 style = PicoTheme.typography.labelSmall,
-                color = if (item.escalated) PicoTheme.colorScheme.alert else PicoTheme.colorScheme.labelSecondary,
-                maxLines = 1,
+                color = PicoTheme.colorScheme.labelPrimary,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
     }
