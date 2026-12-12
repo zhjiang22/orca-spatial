@@ -525,14 +525,14 @@
       return nested ? offerOriginFromInput(nested, (depth || 0) + 1) : null;
     }
     if (lower.indexOf('orca://') === 0) {
+      var m = /^orca:\/\/pair\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(trimmed);
+      if (!m) return null;
       try {
-        var u = new URL(trimmed);
-        if (u.protocol.toLowerCase() !== 'orca:' || u.hostname.toLowerCase() !== 'pair') return null;
-        if (u.pathname && u.pathname !== '/') return null;
-        code = u.searchParams.get('code') || (u.hash ? u.hash.slice(1) : null);
+        if (m[1]) code = new URLSearchParams(m[1]).get('code');
       } catch (e) {
         return null;
       }
+      if (!code && m[2]) code = m[2];
     } else {
       code = trimmed;
     }
@@ -569,48 +569,109 @@
     return true;
   }
 
+  // Track functions we already wrapped without reading/writing custom properties on Orca Web's
+  // `window.api` Proxy: Orca Web's Proxy (`Wo`) returns a truthy stub Proxy (`Go`) for every
+  // unknown property read, so checking e.g. `re.__orcaSpatialMultiHost` would always be truthy.
+  var wrappedFns = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var lastWrappedVerify = null;
+  var lastWrappedAdd = null;
+
+  function isAlreadyWrapped(fn, last) {
+    return fn === last || (wrappedFns !== null && wrappedFns.has(fn));
+  }
+
+  function markWrapped(fn) {
+    if (wrappedFns !== null) wrappedFns.add(fn);
+    return fn;
+  }
+
   /**
    * Orca Web's browser preload keeps only a single activeEnvironment in localStorage, so using
    * its "Add remote host" dialog for a second host overwrites the first. Intercept cross-origin
    * pairing offers and hand them to Orca Spatial so each host opens in its own isolated WebView.
+   *
+   * Uses `in` checks rather than probing unknown properties so Orca Web's Proxy never synthesizes
+   * stub functions, and re-applies whenever Orca Web re-assigns `window.api` on re-render.
    */
-  function installMultiHostHook() {
-    var api = window.api;
-    var re = api && api.runtimeEnvironments;
-    if (!re || typeof re !== 'object' || re.__orcaSpatialMultiHost) return;
+  function installMultiHostHook(api) {
+    var targetApi = api || window.api;
+    if (!targetApi || typeof targetApi !== 'object') return;
+    if (!('runtimeEnvironments' in targetApi)) return;
+    var re = targetApi.runtimeEnvironments;
+    if (!re || typeof re !== 'object') return;
     try {
-      if (typeof re.verifyAndAddFromPairingCode === 'function') {
+      if ('verifyAndAddFromPairingCode' in re) {
         var origVerify = re.verifyAndAddFromPairingCode;
-        re.verifyAndAddFromPairingCode = function (args) {
-          if (tryHandoffDifferentHost(args)) {
-            return Promise.resolve({
-              ok: false,
-              kind: 'environment-save-failed',
-              message: handoffMessage()
-            });
-          }
-          return origVerify.apply(this, arguments);
-        };
+        if (typeof origVerify === 'function' && !isAlreadyWrapped(origVerify, lastWrappedVerify)) {
+          var wrappedVerify = markWrapped(function (args) {
+            if (tryHandoffDifferentHost(args)) {
+              return Promise.resolve({
+                ok: false,
+                kind: 'environment-save-failed',
+                message: handoffMessage()
+              });
+            }
+            return origVerify.apply(this, arguments);
+          });
+          lastWrappedVerify = wrappedVerify;
+          re.verifyAndAddFromPairingCode = wrappedVerify;
+        }
       }
-      if (typeof re.addFromPairingCode === 'function') {
+      if ('addFromPairingCode' in re) {
         var origAdd = re.addFromPairingCode;
-        re.addFromPairingCode = function (args) {
-          if (tryHandoffDifferentHost(args)) {
-            return Promise.reject(new Error(handoffMessage()));
-          }
-          return origAdd.apply(this, arguments);
-        };
+        if (typeof origAdd === 'function' && !isAlreadyWrapped(origAdd, lastWrappedAdd)) {
+          var wrappedAdd = markWrapped(function (args) {
+            if (tryHandoffDifferentHost(args)) {
+              return Promise.reject(new Error(handoffMessage()));
+            }
+            return origAdd.apply(this, arguments);
+          });
+          lastWrappedAdd = wrappedAdd;
+          re.addFromPairingCode = wrappedAdd;
+        }
       }
-      re.__orcaSpatialMultiHost = true;
     } catch (e) { /* read-only runtimeEnvironments: keep polling normally */ }
   }
 
+  /**
+   * Orca Web's root component re-assigns `window.api = Wo(eu(), [])` on re-render. Intercept
+   * assignments from document-start so every fresh `window.api` gets the multi-host hook before
+   * the page can call it.
+   */
+  function watchWindowApi() {
+    try {
+      var desc = Object.getOwnPropertyDescriptor(window, 'api');
+      if (desc && desc.configurable === false) {
+        installMultiHostHook(window.api);
+        return;
+      }
+      var currentApi = window.api;
+      if (currentApi) installMultiHostHook(currentApi);
+      Object.defineProperty(window, 'api', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return currentApi; },
+        set: function (next) {
+          currentApi = next;
+          installMultiHostHook(next);
+        }
+      });
+    } catch (e) {
+      installMultiHostHook(window.api);
+    }
+  }
+
+  watchWindowApi();
+
   function start() {
-    installMultiHostHook();
+    installMultiHostHook(window.api);
     post({ type: 'orca-spatial/hello' });
     subscribeAll();
     refresh(false);
-    setInterval(function () { refresh(true); }, POLL_MS);
+    setInterval(function () {
+      installMultiHostHook(window.api);
+      refresh(true);
+    }, POLL_MS);
   }
 
   // window.api appears only after the user has paired this browser with an Orca runtime.
