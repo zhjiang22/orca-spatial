@@ -721,15 +721,30 @@ function encodeOffer(offer) {
   return Buffer.from(JSON.stringify(offer), 'utf8').toString('base64url');
 }
 
-/** Mirrors Orca Web's recursive Proxy wrapper (`Wo`) around `window.api`. */
-function orcaWebApiProxy(target) {
+/**
+ * Mirrors Orca Web's exact recursive Proxy wrapper (`Wo` + `Go` in web-*.js): unknown property
+ * reads synthesize a truthy stub Proxy function rather than returning `undefined`.
+ */
+function orcaWebStub(path) {
+  return new Proxy(() => undefined, {
+    get(_, prop) {
+      if (prop !== 'then') return orcaWebStub(path.concat(String(prop)));
+      return undefined;
+    },
+    apply() {
+      return Promise.resolve(undefined);
+    },
+  });
+}
+
+function orcaWebApiProxy(target, path = []) {
   return new Proxy(target, {
     get(obj, prop, receiver) {
       if (prop in obj) {
         const val = Reflect.get(obj, prop, receiver);
-        return val && typeof val === 'object' && !Array.isArray(val) ? orcaWebApiProxy(val) : val;
+        return val && typeof val === 'object' && !Array.isArray(val) ? orcaWebApiProxy(val, path.concat(String(prop))) : val;
       }
-      return undefined;
+      return orcaWebStub(path.concat(String(prop)));
     },
   });
 }
@@ -737,25 +752,29 @@ function orcaWebApiProxy(target) {
 test('M1: adding a different remote host inside Orca Web hands off to Orca Spatial without overwriting', async () => {
   const host = orcaHost([worktree(1, [agent(1, 'working')])]);
   const origCalls = [];
-  const rawEnvs = {
-    verifyAndAddFromPairingCode: async (args) => {
-      origCalls.push({ fn: 'verify', args });
-      return { ok: true, environment: { id: 'env-1' } };
+  const makeApi = () => orcaWebApiProxy({
+    runtime: page.runtime,
+    runtimeEnvironments: {
+      verifyAndAddFromPairingCode: async (args) => {
+        origCalls.push({ fn: 'verify', args });
+        return { ok: true, environment: { id: 'env-1' } };
+      },
+      addFromPairingCode: async (args) => {
+        origCalls.push({ fn: 'add', args });
+        return { environment: { id: 'env-1' } };
+      },
     },
-    addFromPairingCode: async (args) => {
-      origCalls.push({ fn: 'add', args });
-      return { environment: { id: 'env-1' } };
-    },
-  };
+  });
   const page = createPage(host.handlers, {
     unpaired: true,
     location: { origin: 'http://192.168.1.20:6768' },
   });
-  // Install Orca Web's exact recursive Proxy pattern around window.api.
-  page.window.api = orcaWebApiProxy({ runtime: page.runtime, runtimeEnvironments: rawEnvs });
-  await page.advance(BOOT_MS);
+  // Install Orca Web's exact Wo/Go Proxy, BEFORE the 500 ms boot timer even runs.
+  page.window.api = makeApi();
+  // Verify unknown properties are indeed truthy Proxy stubs just like real Orca Web.
+  assert.equal(Boolean(page.window.api.runtimeEnvironments.__nonExistentProbe), true);
 
-  // Different host via orca://pair?code=... (verifyAndAddFromPairingCode)
+  // Different host via orca://pair?code=... immediately after window.api assignment (before boot!)
   const host2Code = encodeOffer({ v: 2, endpoint: 'ws://192.168.1.35:6768', deviceToken: 'tok-2', publicKeyB64: 'pk', scope: 'runtime' });
   const verifyRes = await page.window.api.runtimeEnvironments.verifyAndAddFromPairingCode({
     name: '  Linux Dev  ',
@@ -769,12 +788,17 @@ test('M1: adding a different remote host inside Orca Web hands off to Orca Spati
     { type: 'orca-spatial/add-host', v: 1, pairingCode: `orca://pair?code=${host2Code}`, name: 'Linux Dev' },
   ]);
 
+  await page.advance(BOOT_MS);
+
+  // Simulate Orca Web root re-render (`$l()`), which assigns a brand-new `window.api = Wo(eu(), [])`.
+  page.window.api = makeApi();
+
   // Different host on same IP but different port via bare base64url code (addFromPairingCode)
   const host3Code = encodeOffer({ v: 2, endpoint: 'ws://192.168.1.20:6791', deviceToken: 'tok-3', publicKeyB64: 'pk', scope: 'runtime' });
   await assert.rejects(
     () => page.window.api.runtimeEnvironments.addFromPairingCode({ name: 'Port 6791', pairingCode: host3Code }),
   );
-  assert.equal(origCalls.length, 0, 'addFromPairingCode did not overwrite either');
+  assert.equal(origCalls.length, 0, 'addFromPairingCode did not overwrite after window.api re-assignment');
   assert.equal(page.messages('add-host').length, 2);
   assert.equal(page.messages('add-host')[1].pairingCode, host3Code);
   assert.equal(page.messages('add-host')[1].name, 'Port 6791');
