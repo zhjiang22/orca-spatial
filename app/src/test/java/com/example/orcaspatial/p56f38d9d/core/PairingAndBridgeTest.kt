@@ -50,6 +50,20 @@ class PairingLinksTest {
     }
 
     @Test
+    fun standardBase64OpensTheSameTabAsBase64Url() {
+        val offer = """{"fixture":"???>>>","v":2,"endpoint":"ws://test-b:6791","scope":"runtime"}"""
+        val standard = Base64.getEncoder().encodeToString(offer.toByteArray())
+        assertTrue('+' in standard && '/' in standard && standard.endsWith('='))
+        val expected = target(code(offer))
+        assertEquals("http://test-b:6791", expected.origin)
+        for (input in listOf(standard, "orca://pair?code=$standard", "orca://pair?code=${PairingLinks.encodeUriComponent(standard)}")) {
+            assertEquals(expected, target(input))
+            val raw = JSONObject().put("v", 1).put("type", "orca-spatial/add-host").put("pairingCode", input)
+            assertEquals(BridgeMessage.AddHost(expected), BridgeProtocol.parse(raw.toString(), 0L))
+        }
+    }
+
+    @Test
     fun wssEndpointWithPrefixMapsToHttpsPrefixPath() {
         val c = code("""{"v":2,"endpoint":"wss://box.example.com/orca/","deviceToken":"t","publicKeyB64":"k","scope":"runtime"}""")
         val t = target("orca://pair?code=$c")

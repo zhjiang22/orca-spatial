@@ -57,7 +57,11 @@ pico-cli app launch io.github.zhjiang22.orcaspatial --device emulator-5554
 
 没有电脑可配对时，在连接页点"用示例智能体预览"，即可体验星图。配对后第一份实时数据到达时示例会自动关闭（之后仍可在星图工具栏再打开）；示例开着时，工作台上的状态文字、浮条和通知条都带"示例"标记。连着实时数据再打开示例时，实时数据在后台照常跟踪：真实智能体一旦需要你（新的请求、再次请求、稍后提醒到期，或已经在等的智能体到了弹通知条、补响的时候），示例就自动关闭，再像没开示例时一样提醒；真实智能体的完成和失败不提示，也不关掉示例。自己关掉示例时，实时智能体接着原来的提醒状态，不补发提示。哪些提醒会关掉示例由 `core/PreviewInterruption` 判断。
 
-**Release 构建**开启了 R8（压缩、优化、混淆）和资源压缩，产物是未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`。崩溃堆栈用 `app/build/outputs/mapping/release/mapping.txt` 还原。正式签名还没做（见"下一步"）；在模拟器或真机上验证 Release 时，可以先用本机的调试密钥签名，只用于本地测试：
+**手动安装**统一用 `tools/build_apk.sh` 生成的 `dist/OrcaSpatial.apk`。保留星空图标、包名 `io.github.zhjiang22.orcaspatial` 和本机原有签名，方便覆盖升级。签名配置见 README。上面的 Debug APK 仅用于开发测试。
+
+**无头服务器**可能只提供 WS/WSS。手动安装包从本机 Orca 的浏览器资源清单打包客户端，见 `app/build.gradle.kts` 和 `core/BundledWeb`。中转路径可能含密钥，保留在 WebSocket 配对信息里，别拿它拼本地页面、标签或日志。测试时让代理只转发带路径的 WebSocket 升级，普通 HTTP 一律返回 404，核对各个标签连接的运行时。
+
+**Release 构建**开启了 R8（压缩、优化、混淆）和资源压缩，Gradle 产物是未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`。崩溃堆栈用 `app/build/outputs/mapping/release/mapping.txt` 还原。仅在需要保留模拟器上 Debug 版测试数据时，可临时用同一调试密钥签名验证 Release：
 
 ```bash
 # apksigner 要用 Java：先按上面的方式导出 JAVA_HOME
@@ -134,8 +138,8 @@ pico-cli app install /tmp/orca-release.apk --device emulator-5554
 ## 验证
 
 ```bash
-./gradlew testDebugUnitTest                                   # 233 个单元测试
-node --test tools/bridge-tests/                               # 33 个桥脚本测试（零依赖；CI 用 Node 22）
+./gradlew testDebugUnitTest                                   # 237 个单元测试
+node --test tools/bridge-tests/                               # 35 个桥脚本测试（零依赖；CI 用 Node 22）
 tools/orbit_lifecycle_check.sh emulator-5554                  # 星图生命周期回归（应用已启动、工作台工具栏可见、示例数据关着）
 # 这个脚本属于 pico-cli 托管的 .claude/skills/（被 .gitignore 忽略，不在仓库里）；检出里没有时，先用 PICO 的项目配置流程把托管文件装回来
 python3 -I .claude/skills/spatial-sdk-guideline/scripts/check_experimental_api_opt_in.py --target .
@@ -179,4 +183,3 @@ pico-cli accessibility runtime-audit --project . --device emulator-5554 --packag
 - 在配对过手机的桌面端 Orca 上，端到端验证已读、清除和"可清除"判定（目前只在无窗口的 `orca serve` 上验证过）
 - 专注模式（Full Space）
 - 空间锚点，以及在星球上直接批准授权
-- 在 VibeLab 之外分发时的正式签名（VibeLab 版本由平台云端构建和签名）

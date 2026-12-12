@@ -843,3 +843,74 @@ test('M2: same-origin re-pairing, mobile offers, relay-only offers and invalid c
   assert.deepEqual(origCalls, [sameHost, mobile, relayOnly, invalid]);
   assert.deepEqual(page.messages('add-host'), [], 'none of these are handed off as separate hosts');
 });
+
+test('M3: every Base64 alphabet accepted by Orca Web routes to the new host', async () => {
+  const page = createPage(orcaHost([]).handlers, { location: { origin: 'http://test-a:6790' } });
+  const overwrite = () => assert.fail('the page would replace the active runtime');
+  page.window.api = orcaWebApiProxy({
+    runtime: page.runtime,
+    runtimeEnvironments: { verifyAndAddFromPairingCode: overwrite, addFromPairingCode: overwrite },
+  });
+  const envs = page.window.api.runtimeEnvironments;
+  const offer = { fixture: '???>>>', v: 2, endpoint: 'ws://test-b:6791', scope: 'runtime' };
+  const code = Buffer.from(JSON.stringify(offer)).toString('base64');
+  assert.ok(code.includes('+') && code.includes('/') && code.endsWith('='));
+  const link = 'orca://pair?code=' + encodeURIComponent(code);
+  for (const pairingCode of [code, link, 'orca://pair?code=' + code, 'orca://pair#' + code]) {
+    assert.equal((await envs.verifyAndAddFromPairingCode({ pairingCode })).ok, false);
+  }
+  await assert.rejects(envs.addFromPairingCode({ pairingCode: code }), /Orca Spatial/);
+  assert.equal(page.messages('add-host').length, 5);
+  for (const { pairingCode } of page.messages('add-host')) {
+    assert.equal(pairingCode.replace('orca://pair?code=', ''), encodeOffer(offer));
+  }
+  await page.advance(BOOT_MS + POLL_MS);
+  assert.equal(page.messages('heartbeat').length, 1);
+});
+
+test('M4: Settings submit hands off once before the web save, even with a read-only API', () => {
+  const listeners = {};
+  const document = {
+    addEventListener(type, fn, capture) {
+      if (capture) listeners[type] = fn;
+    },
+  };
+  const page = createPage(orcaHost([]).handlers, {
+    document, location: { origin: 'http://test-a:6790' },
+  });
+  const save = () => assert.fail('the single-host save must not run');
+  page.window.api.runtimeEnvironments = Object.freeze({ verifyAndAddFromPairingCode: save });
+  let closed = 0;
+  const close = { click() { closed++; } };
+  const dialog = { querySelector: selector => selector.includes('dialog-close') ? close : null };
+  const access = { value: encodeOffer({ endpoint: 'ws://test-b:6791' }) };
+  const submit = { disabled: false };
+  const fields = {
+    '#runtime-server-access-link': access,
+    '#runtime-server-name': { value: '  Lab  ' },
+    'button[type="submit"]': submit,
+  };
+  const form = {
+    querySelector: selector => fields[selector],
+    closest: selector => selector === '[role="dialog"]' ? dialog : null,
+  };
+  function submitForm(target) {
+    const calls = [];
+    listeners.submit({
+      target,
+      preventDefault: () => calls.push('prevent'),
+      stopImmediatePropagation: () => calls.push('stop'),
+    });
+    return calls;
+  }
+  assert.deepEqual(submitForm({ querySelector: () => null }), [], 'unrelated form');
+  submit.disabled = true;
+  assert.deepEqual(submitForm(form), [], 'respect Orca Web validation');
+  submit.disabled = false;
+  assert.deepEqual(submitForm(form), ['prevent', 'stop']);
+  access.value = encodeOffer({ endpoint: 'ws://test-a:6790' });
+  assert.deepEqual(submitForm(form), [], 'same server re-pairing stays in Orca Web');
+  assert.equal(closed, 1);
+  assert.equal(page.messages('add-host').length, 1);
+  assert.equal(page.messages('add-host')[0].name, 'Lab');
+});

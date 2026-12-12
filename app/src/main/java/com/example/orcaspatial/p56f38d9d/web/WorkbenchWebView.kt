@@ -22,14 +22,19 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.orcaspatial.p56f38d9d.BuildConfig
+import com.example.orcaspatial.p56f38d9d.core.BundledWeb
 import com.example.orcaspatial.p56f38d9d.core.DownloadDecision
 import com.example.orcaspatial.p56f38d9d.core.NavigationDecision
 import com.example.orcaspatial.p56f38d9d.core.NavigationPolicy
 import com.example.orcaspatial.p56f38d9d.core.PairingLinks
+import com.example.orcaspatial.p56f38d9d.core.WorkbenchTarget
+import org.json.JSONObject
+import java.io.IOException
 
 /**
  * What the Workbench chrome shows about the hosted page. URLs come without query or fragment:
@@ -57,8 +62,8 @@ sealed interface PageState {
 @SuppressLint("SetJavaScriptEnabled")
 class WorkbenchWebView(
     context: Context,
-    /** Exact origins (`scheme://host:port`) the Workbench may display. Fixed for this instance. */
-    val inAppOrigins: Set<String>,
+    /** Exact origin (`scheme://host:port`) for this tab. */
+    private val origin: String,
     private val listener: Listener,
     bridgeScript: String?,
 ) {
@@ -70,12 +75,14 @@ class WorkbenchWebView(
         fun onUnsupportedDownload() {}
     }
 
+    private val inAppOrigins = setOf(origin)
+    private val rules = setOf(stripDefaultPort(origin))
+    private val assets = context.assets
     val webView: WebView = WebView(context)
     private var destroyed = false
-    /** What [reload] loads when the WebView has no page; the home URL once paired. */
+    /** Credential-free fallback for reload, including on errors. */
     private var lastUrl: String = ""
-    /** Set by [forgetPairingLink]: no pairing link is loaded again. */
-    private var pairingLinkForgotten = false
+    private var pairingScript: ScriptHandler? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     /** Throwaway WebViews resolving window.open() targets, until they are destroyed. */
     private val popupProbes = HashSet<WebView>()
@@ -121,8 +128,6 @@ class WorkbenchWebView(
     }
 
     private fun installBridge(script: String?) {
-        if (inAppOrigins.isEmpty()) return
-        val rules = inAppOrigins.map { stripDefaultPort(it) }.toSet()
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, BRIDGE_OBJECT, rules) {
                     _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, _: JavaScriptReplyProxy ->
@@ -137,31 +142,44 @@ class WorkbenchWebView(
         }
     }
 
-    fun load(url: String) {
+    fun load(target: WorkbenchTarget) {
         if (destroyed) return
-        lastUrl = url
-        listener.onPageState(PageState.Loading(withoutSecrets(url), 0))
-        webView.loadUrl(url)
+        require(target.origin == origin)
+        lastUrl = target.homeUrl
+        listener.onPageState(PageState.Loading(lastUrl, 0))
+        forgetPairingLink()
+        if (target.carriesPairing) {
+            // Keep the offer out of the initial request and Android's built-in error page.
+            // Present it only to this document before Orca Web parses and erases it.
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                listener.onPageState(PageState.Failed(lastUrl, "document_start_unsupported"))
+                return
+            }
+            val path = JSONObject.quote(Uri.parse(lastUrl).encodedPath)
+            val suffix = JSONObject.quote(target.loadUrl.removePrefix(lastUrl))
+            pairingScript = WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                "if (window.top === window && location.pathname === $path) " +
+                    "{ history.replaceState(null, '', location.pathname + $suffix); }",
+                rules,
+            )
+        }
+        webView.loadUrl(if (target.carriesPairing) lastUrl else target.loadUrl)
     }
 
-    /**
-     * The Workbench no longer holds a pairing link: Orca Web has paired and keeps the credential
-     * itself (or the target never carried one). Forget the link this view was loaded with, so
-     * [reload] never submits it again and falls back to [homeUrl]. The current page stays as it is.
-     */
-    fun forgetPairingLink(homeUrl: String) {
-        if (destroyed) return
-        pairingLinkForgotten = true
-        if (PairingLinks.carriesPairing(lastUrl)) lastUrl = homeUrl
+    fun forgetPairingLink() {
+        pairingScript?.remove()
+        pairingScript = null
     }
 
     fun reload() {
         if (destroyed) return
+        forgetPairingLink()
         val current = webView.url
         when {
-            current.isNullOrEmpty() -> if (lastUrl.isNotEmpty()) load(lastUrl)
+            current.isNullOrEmpty() -> if (lastUrl.isNotEmpty()) webView.loadUrl(lastUrl)
             // Orca Web erases the fragment after reading it; if it has not, never submit it again.
-            pairingLinkForgotten && PairingLinks.carriesPairing(current) -> load(lastUrl)
+            PairingLinks.carriesPairing(current) -> webView.loadUrl(lastUrl)
             else -> webView.reload()
         }
     }
@@ -174,6 +192,7 @@ class WorkbenchWebView(
 
     fun destroy() {
         if (destroyed) return
+        forgetPairingLink()
         destroyed = true
         mainHandler.removeCallbacksAndMessages(null)
         popupProbes.toList().forEach(::destroyProbe)
@@ -217,6 +236,27 @@ class WorkbenchWebView(
     }
 
     private inner class Client : WebViewClient() {
+        // These requests run off the UI thread. The origin remains the real server's origin
+        // for WebView storage and the bridge. WebSocket connections go directly to Orca.
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (!BuildConfig.BUNDLED_ORCA_WEB || request.method != "GET") return null
+            val url = request.url.toString()
+            if (!request.isForMainFrame && request.url.encodedPath == "/favicon.ico" && NavigationPolicy.originOf(url) == origin) {
+                return WebResourceResponse("image/x-icon", null, 204, "No Content", emptyMap(), null)
+            }
+            val file = BundledWeb.fileFor(url, origin, request.isForMainFrame) ?: return null
+            return try {
+                WebResourceResponse(
+                    BundledWeb.mimeType(file), null, 200, "OK",
+                    mapOf("Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer"),
+                    assets.open("orca-web/$file"),
+                )
+            } catch (_: IOException) {
+                // Never fill in missing client code from the network.
+                WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
+            }
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
             return when (NavigationPolicy.decide(url, inAppOrigins)) {
@@ -238,6 +278,7 @@ class WorkbenchWebView(
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            forgetPairingLink()
             if (!mainFrameFailed) listener.onPageState(PageState.Ready(withoutSecrets(url), view.title.orEmpty()))
         }
 
@@ -283,8 +324,8 @@ class WorkbenchWebView(
 
         override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
             if (BuildConfig.DEBUG) {
-                // Debug builds only, and never with URL fragments: pairing links carry their secret there.
-                Log.d(WEB_CONSOLE_TAG, "${consoleMessage.messageLevel()}: ${redactFragments(consoleMessage.message())}")
+                // Even a failed WebSocket's path can contain a relay secret.
+                Log.d(WEB_CONSOLE_TAG, "${consoleMessage.messageLevel()} at line ${consoleMessage.lineNumber()}")
             }
             return true
         }
@@ -336,11 +377,6 @@ class WorkbenchWebView(
 
         /** How long a window.open() probe may wait for its first navigation. */
         const val POPUP_PROBE_MILLIS = 15_000L
-
-        private val FRAGMENT = Regex("#[^\\s\"'<>]+")
-
-        /** Replaces every `#fragment` in [text]; Orca pairing links keep their credential there. */
-        fun redactFragments(text: String): String = FRAGMENT.replace(text, "#…")
 
         /** [url] without fragment or query, where pairing links keep their credential. */
         fun withoutSecrets(url: String): String = url.substringBefore('#').substringBefore('?')

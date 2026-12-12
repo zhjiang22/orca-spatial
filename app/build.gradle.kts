@@ -1,9 +1,34 @@
+import groovy.json.JsonSlurper
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
+}
+
+// The Linux headless distribution only serves the runtime socket. Package the browser
+// distribution from Orca's own allowlist, never the Electron renderer or a user profile.
+val renderer = file(providers.environmentVariable("ORCA_WEB_DIR").getOrElse(
+    "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/out/renderer"
+))
+val webManifest = renderer.resolve(".orca-web-client-files.json")
+val bundleWeb = webManifest.isFile
+if (bundleWeb) {
+    val files = (JsonSlurper().parse(webManifest) as List<*>).map { it as String }.toSet()
+    val allowed = Regex("(assets|cmaps|standard_fonts|wasm)/[a-zA-Z0-9_][a-zA-Z0-9_.-]*")
+    require("web-index.html" in files && files.all {
+        (it == "web-index.html" || allowed.matches(it)) && renderer.resolve(it).isFile
+    }) { "Invalid or incomplete Orca Web distribution" }
+    val copyWebClient = tasks.register<Sync>("copyWebClient") {
+        from(renderer) {
+            include { it.isDirectory || it.relativePath.pathString in files }
+            into("orca-web")
+        }
+        into(layout.buildDirectory.dir("generated/orcaWebAssets"))
+    }
+    android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/orcaWebAssets"))
+    tasks.named("preBuild").configure { dependsOn(copyWebClient) }
 }
 
 android {
@@ -14,8 +39,9 @@ android {
         applicationId = "io.github.zhjiang22.orcaspatial"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "V1.0.0"
+        versionCode = 3
+        versionName = "V1.0.2"
+        buildConfigField("boolean", "BUNDLED_ORCA_WEB", bundleWeb.toString())
 
         ndk { abiFilters.add("arm64-v8a") }
     }

@@ -3,6 +3,7 @@ package com.example.orcaspatial.p56f38d9d.core
 import org.json.JSONException
 import org.json.JSONObject
 import java.net.URI
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
@@ -15,7 +16,7 @@ data class WorkbenchTarget(
     val loadUrl: String,
     /** Same page without query/fragment: safe to persist and reload once paired. */
     val homeUrl: String,
-    /** `scheme://host:port` of the Orca runtime that serves Orca Web. */
+    /** HTTP(S) origin corresponding to the runtime's WS(S) endpoint. */
     val origin: String,
     /** True when [loadUrl] carries pairing credentials for Orca Web to consume. */
     val carriesPairing: Boolean,
@@ -27,7 +28,7 @@ data class WorkbenchTarget(
     fun withoutPairing(): WorkbenchTarget = if (carriesPairing) copy(loadUrl = homeUrl, carriesPairing = false) else this
 
     /** Leaves out [loadUrl], which may carry the pairing credential. */
-    override fun toString(): String = "WorkbenchTarget(origin=$origin, homeUrl=$homeUrl, carriesPairing=$carriesPairing)"
+    override fun toString(): String = "WorkbenchTarget(origin=$origin, carriesPairing=$carriesPairing)"
 }
 
 sealed interface PairingInterpretation {
@@ -50,7 +51,7 @@ sealed interface PairingInterpretation {
  *
  * - Browser link: `http://host:6768/web-index.html#pairing=orca%3A%2F%2Fpair%3Fcode%3D...`
  * - Access link:  `orca://pair?code=<base64url offer>` (Settings → Remote Orca Servers, `orca pair`)
- * - Bare pairing code (the base64url part alone)
+ * - Bare pairing code (base64url or standard Base64)
  * - A server address: `192.168.1.5:6768`, `http://host:port`, `ws://host:port/prefix`
  *
  * The conversion mirrors Orca's `createWebClientUrl` / `webClientPathForEndpoint`
@@ -60,7 +61,7 @@ object PairingLinks {
     const val DEFAULT_PORT = 6768
     /** Orca's PAIRING_INPUT_MAX_CHARACTERS (128 KiB code + 1 KiB). */
     const val MAX_INPUT_CHARS = 128 * 1024 + 1024
-    private val base64UrlCode = Regex("^[A-Za-z0-9_-]{16,}={0,2}$")
+    private val base64Code = Regex("^[A-Za-z0-9+/_-]{16,}={0,2}$")
     private val bareHost = Regex("^[A-Za-z0-9.\\-]+(:\\d{1,5})?(/.*)?$")
     private val bareIpv6 = Regex("^\\[[0-9A-Fa-f:.]+](:\\d{1,5})?(/.*)?$")
 
@@ -73,7 +74,7 @@ object PairingLinks {
             lower.startsWith("orca://") -> fromAccessLink(input)
             lower.startsWith("http://") || lower.startsWith("https://") -> fromHttp(input)
             lower.startsWith("ws://") || lower.startsWith("wss://") -> fromEndpoint(input, pairingUrl = null)
-            base64UrlCode.matches(input) && decodeOffer(input) != null -> fromAccessLink("orca://pair?code=$input")
+            base64Code.matches(input) && decodeOffer(input) != null -> fromCode(input)
             bareHost.matches(input) || bareIpv6.matches(input) -> fromHttp("http://$input")
             else -> reject(PairingInterpretation.Reason.MALFORMED)
         }
@@ -86,13 +87,19 @@ object PairingLinks {
             return reject(PairingInterpretation.Reason.MALFORMED)
         }
         if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") return reject(PairingInterpretation.Reason.MALFORMED)
-        val code = queryParam(uri.rawQuery, "code") ?: uri.rawFragment?.takeIf { it.isNotEmpty() }
+        val raw = queryParam(uri.rawQuery, "code") ?: uri.rawFragment?.takeIf { it.isNotEmpty() }
             ?: return reject(PairingInterpretation.Reason.MALFORMED)
+        // A literal '+' in standard Base64 is data, not a form-encoded space.
+        return fromCode(URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8"))
+    }
+
+    private fun fromCode(code: String): PairingInterpretation {
         val offer = decodeOffer(code) ?: return reject(PairingInterpretation.Reason.MALFORMED)
         if (offer.optString("scope") == "mobile") return reject(PairingInterpretation.Reason.MOBILE_SCOPE)
         val endpoint = offer.optString("endpoint").trim()
         if (endpoint.isEmpty()) return reject(PairingInterpretation.Reason.NO_ENDPOINT)
-        return fromEndpoint(endpoint, pairingUrl = "orca://pair?code=$code")
+        val canonical = code.replace('+', '-').replace('/', '_').trimEnd('=')
+        return fromEndpoint(endpoint, pairingUrl = "orca://pair?code=$canonical")
     }
 
     private fun fromEndpoint(endpoint: String, pairingUrl: String?): PairingInterpretation {
@@ -149,7 +156,7 @@ object PairingLinks {
     fun webClientPathForEndpoint(pathname: String?): String =
         if (pathname.isNullOrEmpty() || pathname == "/") "/web-index.html" else pathname.trimEnd('/') + "/web-index.html"
 
-    /** Decodes a base64url pairing code into its JSON offer, or null when it is not one. */
+    /** Decodes a Base64 or base64url pairing code into its JSON offer, or null when it is not one. */
     fun decodeOffer(code: String): JSONObject? {
         val stripped = code.trim().replace('-', '+').replace('_', '/').trimEnd('=')
         val padded = stripped + "=".repeat((4 - stripped.length % 4) % 4)

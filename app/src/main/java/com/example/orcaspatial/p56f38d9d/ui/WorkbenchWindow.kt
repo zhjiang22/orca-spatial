@@ -76,6 +76,7 @@ import com.example.orcaspatial.p56f38d9d.data.OpenResult
 import com.example.orcaspatial.p56f38d9d.data.ServerStore
 import com.example.orcaspatial.p56f38d9d.data.WorkbenchCommand
 import com.example.orcaspatial.p56f38d9d.data.WorkbenchPresence
+import com.example.orcaspatial.p56f38d9d.data.forClient
 import com.example.orcaspatial.p56f38d9d.web.PageState
 import com.example.orcaspatial.p56f38d9d.web.WorkbenchWebView
 import com.pico.spatial.ui.design.Button
@@ -156,7 +157,8 @@ fun WorkbenchWindow(isPrimary: Boolean, openHomeUrl: String? = null) {
         store.saveOpenHomes(openPaired, activePaired)
     }
 
-    fun openHost(target: WorkbenchTarget, customName: String? = null) {
+    fun openHost(requested: WorkbenchTarget, customName: String? = null) {
+        val target = requested.forClient()
         val knownName = customName ?: store.nameFor(target.homeUrl)
         when (val outcome = HostTabs.openOrActivate(tabState, target, knownName) { "host-${nextTabNumber++}" }) {
             is OpenHostOutcome.Opened -> {
@@ -585,7 +587,7 @@ private fun OrcaWebWorkbench(
         val controller = remember {
             WorkbenchWebView(
                 context = context,
-                inAppOrigins = setOf(origin),
+                origin = origin,
                 bridgeScript = bridgeScript,
                 listener = object : WorkbenchWebView.Listener {
                     override fun onPageState(state: PageState) {
@@ -630,7 +632,7 @@ private fun OrcaWebWorkbench(
             // Before the page loads: "open" requests reach this window and host statuses track this origin.
             AgentHub.registerSource(sourceId, origin, tab.label)
             everReady = false
-            controller.load(currentTarget.value.loadUrl)
+            controller.load(currentTarget.value)
             onDispose {
                 AgentHub.releaseSource(sourceId)
                 AgentHub.unregisterSource(sourceId)
@@ -639,7 +641,7 @@ private fun OrcaWebWorkbench(
         }
         // Paired: the WebView forgets the pairing link as well (its reload falls back to the home URL).
         LaunchedEffect(controller, carriesPairing) {
-            if (!carriesPairing) controller.forgetPairingLink(homeUrl)
+            if (!carriesPairing) controller.forgetPairingLink()
         }
         // Only presses after this WebView was created: a new WebView loads fresh anyway.
         val reloadsBefore = remember { reloadRequests }

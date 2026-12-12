@@ -140,7 +140,7 @@
     <string name="link_confirm_add_title">添加远程主机？</string>
     <string name="link_confirm_add_body">其他应用发来的链接将连接：\n%1$s\n当前已连接的主机不会被覆盖。只有在你信任这个地址时才继续。</string>
     <string name="page_add_host_title">添加远程主机？</string>
-    <string name="page_add_host_body">将 %1$s 添加为独立远程主机？\n当前已连接的主机不会被覆盖。只有在你信任这个地址时才继续。</string>
-    <string name="page_add_host_body_named">将 %1$s（%2$s）添加为独立远程主机？\n当前已连接的主机不会被覆盖。只有在你信任这个地址时才继续。</string>
+    <string name="page_add_host_body">在新标签页中连接 %1$s？\n当前主机会保持连接。你可以在工作台顶部切换主机。\n只有在你信任这个地址时才继续。</string>
+    <string name="page_add_host_body_named">在新标签页中连接 %1$s（%2$s）？\n当前主机会保持连接。你可以在工作台顶部切换主机。\n只有在你信任这个地址时才继续。</string>
     <string name="page_add_host_confirm">添加主机</string>
 </resources>

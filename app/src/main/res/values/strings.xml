@@ -140,7 +140,7 @@
     <string name="link_confirm_add_title">Add remote host?</string>
     <string name="link_confirm_add_body">A link from another app wants to connect to:\n%1$s\nYour current hosts will stay open. Continue only if you trust this address.</string>
     <string name="page_add_host_title">Add remote host?</string>
-    <string name="page_add_host_body">Add %1$s as a separate remote host?\nYour current hosts will stay open. Continue only if you trust this address.</string>
-    <string name="page_add_host_body_named">Add %1$s (%2$s) as a separate remote host?\nYour current hosts will stay open. Continue only if you trust this address.</string>
+    <string name="page_add_host_body">Connect to %1$s in a new tab?\nYour current host will stay connected. Switch hosts at the top of the Workbench.\nContinue only if you trust this address.</string>
+    <string name="page_add_host_body_named">Connect to %1$s (%2$s) in a new tab?\nYour current host will stay connected. Switch hosts at the top of the Workbench.\nContinue only if you trust this address.</string>
     <string name="page_add_host_confirm">Add host</string>
 </resources>

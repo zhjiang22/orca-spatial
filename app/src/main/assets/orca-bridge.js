@@ -49,7 +49,9 @@
   var MAX_COMMAND_KEYS = 50;
   var MAX_PAIRING_INPUT = 128 * 1024 + 1024;
   var MAX_HOST_NAME = 80;
-  var BASE64URL_PATTERN = /^[A-Za-z0-9_-]{16,}={0,2}$/;
+  // Orca Web also accepts the standard Base64 alphabet. Missing either '+' or '/' here
+  // lets a valid offer fall through to its single-server save.
+  var BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
   // What an error code may look like; anything else is replaced by a generic code.
   var CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -97,9 +99,12 @@
 
   function post(message) {
     var h = host();
-    if (!h) return;
+    if (!h) return false;
     message.v = V;
-    try { h.postMessage(JSON.stringify(message)); } catch (e) { /* page is unloading */ }
+    try {
+      h.postMessage(JSON.stringify(message));
+      return true;
+    } catch (e) { return false; } // page is unloading
   }
 
   function runtimeApi() {
@@ -468,7 +473,7 @@
   function decodeOfferJson(code) {
     if (typeof code !== 'string') return null;
     var trimmed = code.trim();
-    if (!BASE64URL_PATTERN.test(trimmed)) return null;
+    if (!BASE64_PATTERN.test(trimmed)) return null;
     try {
       var b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/');
       var pad = (4 - (b64.length % 4)) % 4;
@@ -510,10 +515,10 @@
   }
 
   /**
-   * Returns the normalized http(s) origin of a remote pairing offer, or null when the input is
-   * malformed, mobile-scoped, or relay-only (so Orca Web handles/rejects it normally).
+   * Check and forward the same offer, including when it was nested in a browser link.
+   * Normalize to base64url so query decoding cannot turn '+' into a space on the next page.
    */
-  function offerOriginFromInput(raw, depth) {
+  function pairingOffer(raw, depth) {
     if (typeof raw !== 'string') return null;
     if ((depth || 0) > 2) return null;
     var trimmed = raw.trim();
@@ -522,24 +527,27 @@
     var code = null;
     if (lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0) {
       var nested = extractPairingCodeFromUrl(trimmed);
-      return nested ? offerOriginFromInput(nested, (depth || 0) + 1) : null;
+      return nested ? pairingOffer(nested, (depth || 0) + 1) : null;
     }
-    if (lower.indexOf('orca://') === 0) {
-      var m = /^orca:\/\/pair\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(trimmed);
-      if (!m) return null;
+    var accessLink = lower.indexOf('orca://') === 0;
+    if (accessLink) {
       try {
-        if (m[1]) code = new URLSearchParams(m[1]).get('code');
+        var link = new URL(trimmed);
+        if (link.hostname !== 'pair' || (link.pathname && link.pathname !== '/')) return null;
+        code = new URLSearchParams(link.search.replace(/\+/g, '%2B')).get('code') || link.hash.slice(1);
       } catch (e) {
         return null;
       }
-      if (!code && m[2]) code = m[2];
     } else {
       code = trimmed;
     }
     var offer = decodeOfferJson(code);
     if (!offer || offer.scope === 'mobile') return null;
     if (typeof offer.endpoint !== 'string' || !offer.endpoint.trim()) return null;
-    return normalizeOrigin(offer.endpoint.trim());
+    var origin = normalizeOrigin(offer.endpoint.trim());
+    if (!origin) return null;
+    var canonical = code.trim().replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return { origin: origin, pairingCode: accessLink ? 'orca://pair?code=' + canonical : canonical };
   }
 
   function handoffMessage() {
@@ -553,21 +561,50 @@
     return 'Handed off to Orca Spatial to add as a separate remote host without replacing this one. Confirm in the dialog.';
   }
 
-  function tryHandoffDifferentHost(args) {
-    if (!args || typeof args !== 'object' || typeof args.pairingCode !== 'string') return false;
+  function addHostMessage(args) {
+    if (!args || typeof args.pairingCode !== 'string') return null;
     var loc = window.location;
-    var currentOrigin = loc && typeof loc.origin === 'string' ? normalizeOrigin(loc.origin) : null;
-    if (!currentOrigin) return false;
-    var offerOrigin = offerOriginFromInput(args.pairingCode, 0);
-    if (!offerOrigin || offerOrigin === currentOrigin) return false;
+    var currentOrigin = loc && normalizeOrigin(loc.origin);
+    if (!currentOrigin) return null;
+    var offer = pairingOffer(args.pairingCode, 0);
+    if (!offer || offer.origin === currentOrigin) return null;
     var name = typeof args.name === 'string' ? args.name.trim().slice(0, MAX_HOST_NAME) : '';
-    post({
+    return {
       type: 'orca-spatial/add-host',
-      pairingCode: args.pairingCode.trim(),
+      pairingCode: offer.pairingCode,
       name: name || null
-    });
+    };
+  }
+
+  function tryHandoffDifferentHost(args) {
+    var message = addHostMessage(args);
+    if (!message) return false;
+    post(message);
     return true;
   }
+
+  // In Settings, intercept the validated Add Server form before React starts saving. Calling
+  // the API and pretending the save failed leaves an error and the offer in the old tab.
+  // The API hooks below still cover other Orca versions and non-form callers.
+  function onAddServerSubmit(event) {
+    var form = event.target;
+    if (event.defaultPrevented || !form || !form.querySelector) return;
+    var access = form.querySelector('#runtime-server-access-link');
+    if (!access || access.disabled) return;
+    var submit = form.querySelector('button[type="submit"]');
+    var name = form.querySelector('#runtime-server-name');
+    if (!submit || submit.disabled || !name || !runtimeApi()) return;
+    var message = addHostMessage({ pairingCode: access.value, name: name.value });
+    if (!message) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!post(message)) return;
+    var dialog = form.closest('[role="dialog"]');
+    var close = dialog && dialog.querySelector('button[data-slot="dialog-close"]');
+    if (close) close.click();
+  }
+
+  if (document.addEventListener) document.addEventListener('submit', onAddServerSubmit, true);
 
   // Track functions we already wrapped without reading/writing custom properties on Orca Web's
   // `window.api` Proxy: Orca Web's Proxy (`Wo`) returns a truthy stub Proxy (`Go`) for every

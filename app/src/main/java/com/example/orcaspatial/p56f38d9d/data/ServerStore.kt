@@ -1,11 +1,17 @@
 package com.example.orcaspatial.p56f38d9d.data
 
 import android.content.Context
+import com.example.orcaspatial.p56f38d9d.BuildConfig
+import com.example.orcaspatial.p56f38d9d.core.BundledWeb
 import com.example.orcaspatial.p56f38d9d.core.HostIds
 import com.example.orcaspatial.p56f38d9d.core.NavigationPolicy
 import com.example.orcaspatial.p56f38d9d.core.PairingLinks
+import com.example.orcaspatial.p56f38d9d.core.WorkbenchTarget
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** Apply the same URL policy when pairing, restoring older saved homes and opening new windows. */
+fun WorkbenchTarget.forClient() = if (BuildConfig.BUNDLED_ORCA_WEB) BundledWeb.localTarget(this) else this
 
 /** A server the headset has opened before. Holds no credentials: Orca Web keeps its own pairing. */
 data class SavedServer(val homeUrl: String, val lastUsedAt: Long, val name: String? = null) {
@@ -31,10 +37,10 @@ class ServerStore(context: Context) {
             val array = JSONArray(raw)
             (0 until array.length()).mapNotNull { i ->
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
-                val url = o.optString("homeUrl").takeIf { isSafeHomeUrl(it) } ?: return@mapNotNull null
+                val url = clientHome(o.optString("homeUrl")) ?: return@mapNotNull null
                 val name = o.optString("name").trim().take(MAX_NAME_CHARS).takeIf { it.isNotEmpty() }
                 SavedServer(url, o.optLong("lastUsedAt"), name)
-            }.sortedByDescending { it.lastUsedAt }
+            }.sortedByDescending { it.lastUsedAt }.distinctBy { it.homeUrl }
         }.getOrDefault(emptyList())
     }
 
@@ -72,8 +78,8 @@ class ServerStore(context: Context) {
      * come back together on the next launch. Stores plain home URLs only.
      */
     fun saveOpenHomes(homeUrls: List<String>, activeHomeUrl: String?) {
-        val safe = homeUrls.filter(::isSafeHomeUrl).distinct().take(MAX_RECENT)
-        val active = activeHomeUrl?.takeIf { it in safe } ?: safe.firstOrNull()
+        val safe = homeUrls.mapNotNull(::clientHome).distinct().take(MAX_RECENT)
+        val active = activeHomeUrl?.let(::clientHome)?.takeIf { it in safe } ?: safe.firstOrNull()
         val payload = JSONObject()
             .put("homes", JSONArray(safe))
             .put("active", active ?: JSONObject.NULL)
@@ -87,9 +93,9 @@ class ServerStore(context: Context) {
             val obj = JSONObject(raw)
             val arr = obj.optJSONArray("homes") ?: JSONArray()
             val homes = (0 until arr.length()).mapNotNull { i ->
-                arr.optString(i).takeIf { isSafeHomeUrl(it) }
+                clientHome(arr.optString(i))
             }.distinct().take(MAX_RECENT)
-            val active = obj.optString("active").takeIf { it in homes } ?: homes.firstOrNull()
+            val active = clientHome(obj.optString("active"))?.takeIf { it in homes } ?: homes.firstOrNull()
             OpenHomes(homes, active)
         }.getOrDefault(OpenHomes(emptyList(), null))
     }
@@ -118,6 +124,8 @@ class ServerStore(context: Context) {
          * Only plain http(s) URLs without query or fragment are ever persisted. The same rule
          * applies to the server a "New window" hands over ([PairingLinks.homeTarget]).
          */
-        fun isSafeHomeUrl(url: String): Boolean = PairingLinks.homeTarget(url) != null
+        fun isSafeHomeUrl(url: String): Boolean = clientHome(url) == url
+
+        private fun clientHome(url: String): String? = PairingLinks.homeTarget(url)?.forClient()?.homeUrl
     }
 }
